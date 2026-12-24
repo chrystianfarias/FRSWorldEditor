@@ -708,6 +708,11 @@ bool Viewport::BeginTransform(TransformMode mode) {
     moving_.clear();
     movingPoint_ = false;
     detached_.clear();
+    if (renderer_.Selection().size() > 3000) {
+        ::MessageBeep(MB_ICONWARNING);
+        LOG_INFO("move/rotate: %zu objects are too many to drag at once (3000 at most)", renderer_.Selection().size());
+        return false;
+    }
     if (!renderer_.HasExtensionSelection()) DetachNatives(true);
     Vec3 sum{};
     Vec3 point;

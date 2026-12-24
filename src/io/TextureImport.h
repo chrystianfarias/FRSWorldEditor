@@ -40,6 +40,11 @@ struct NewTexture {
     // Read from a TGA, the format the editor exports the game's own textures
     // in -- so possibly one of them coming back rather than a new one.
     bool            fromTga = false;
+    // How its alpha is used (+0x55 and +0x56 of the header, nfs/TexturePack.h),
+    // for a caller that knows. Otherwise the pack's own texture of the same
+    // format decides, as its header is the model for this one's.
+    bool            setAlpha = false;
+    u8              alphaUse = 0, alphaBlend = 0;
 };
 
 // The hash the game looks a texture up by.

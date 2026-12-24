@@ -46,10 +46,24 @@ struct CustomRegion {
     // load only the library sections and the ones the editor wrote
     // (io/RegionCreate.h, ApplyEmptyRegionLists).
     bool empty = false;
-    int  terrainPreset = 1;      // 0 gentle, 1 hills, 2 mountains
+    int  terrainPreset = 1;      // 0 gentle, 1 hills, 2 mountains, -1 none: an area for maps
     float terrainSize = 2000.0f; // metres across
     u32  terrainSeed = 1;
+    // Made for the maps brought into it (io/TrackImport): no ground of its own.
+    bool ForMaps() const { return empty && terrainPreset < 0; }
 };
+
+// The start point a person put down for a region (ui/SpawnTools): where the
+// car begins when the editor starts the game or a fast test, and -- in a
+// region the editor made -- the region's own start grid in the game.
+// <game>\models\spawn-<REGION>.txt: "spawn <x> <y> <z> <heading degrees>".
+struct SpawnPoint {
+    float x = 0, y = 0, z = 0;
+    float heading = 0;           // degrees, counter-clockwise from +X
+};
+bool ReadSpawn(const std::wstring& gameFolder, const std::wstring& region, SpawnPoint& out);
+bool WriteSpawn(const std::wstring& gameFolder, const std::wstring& region, const SpawnPoint& spawn);
+bool ClearSpawn(const std::wstring& gameFolder, const std::wstring& region);
 
 std::wstring CustomRegionFolder(const std::wstring& gameFolder);
 std::vector<CustomRegion> ReadCustomRegions(const std::wstring& gameFolder);
@@ -66,5 +80,11 @@ std::wstring SourceRegion(const std::wstring& gameFolder, const std::wstring& re
 // "ROUTESL4RA\PathsFreeRoam.bin"). For a shipped region, just the path.
 std::wstring ShippedTrackFile(const std::wstring& gameFolder, const std::wstring& region,
                               const std::wstring& relative);
+
+// Section numbers past Z (2700 and up) that are the game's own: a map mod that
+// joins more cities to a region numbers theirs there, as the editor does what
+// it brings in. Those of the shipped table, sorted, less the ones a map brought
+// into an empty region stands in for (kn5maps-<REGION>.txt).
+std::vector<u32> OwnPastZ(const std::wstring& gameFolder, const std::wstring& region);
 
 } // namespace nfs

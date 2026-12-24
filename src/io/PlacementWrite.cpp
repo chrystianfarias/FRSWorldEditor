@@ -78,15 +78,9 @@ bool PlanPlacementSave(const nfs::World& world, const std::wstring& modelsFolder
         const nfs::Section& entry = *section.info;
         const std::wstring name(entry.name.begin(), entry.name.end());
 
-        // A section with nothing of its own in the stream file -- one an
-        // imported region brought in (io/RegionImport.h): it is made whole
-        // from its source region at every bake of the import, so it holds no
-        // edits of its own. A change that reached it (the copy of new road
-        // collision along its edge) is left out, and the rest is written.
-        if (entry.originalStreamOffset + (u64)entry.originalStreamSize > world.StreamBytes().size) {
-            LOG_WARN("placements %s: an imported region's section takes no edits; its change is left out",
-                     entry.name.c_str());
-            report << name << L": part of an imported region, which takes no edits yet; its change is left out.\n";
+        if (world.ShippedSection(entry).empty()) {
+            LOG_WARN("placements %s: its bytes are not there; its change is left out", entry.name.c_str());
+            report << name << L": the section's own file is missing; its change is left out.\n";
             continue;
         }
 
@@ -105,8 +99,7 @@ bool PlanPlacementSave(const nfs::World& world, const std::wstring& modelsFolder
 
         // Shipped records removed in the editor: kept in place, matrix zeroed.
         if (!section.removedNatives.empty()) {
-            const ByteSpan original =
-                world.StreamBytes().sub(entry.originalStreamOffset, entry.originalStreamSize);
+            const ByteSpan original = world.ShippedSection(entry);
             nfs::ChunkReader reader(original, entry.originalStreamOffset);
             nfs::Chunk chunk;
             while (reader.Next(chunk)) {
@@ -149,10 +142,11 @@ bool PlanPlacementSave(const nfs::World& world, const std::wstring& modelsFolder
         // with every pack as the editor holds it -- the city's collision is
         // not in it -- not only the ones edited.
         std::vector<u32> packsToWrite = section.changedCollisionPacks;
-        if (world.EmptyCity())
+        const bool emptied = world.EmptyCity() && section.info && !world.Brought(section.info->number);
+        if (emptied)
             for (u32 p = 0; p < (u32)section.collision.size(); ++p)
                 if (std::find(packsToWrite.begin(), packsToWrite.end(), p) == packsToWrite.end()) packsToWrite.push_back(p);
-        if (section.collisionChanged || (world.EmptyCity() && !packsToWrite.empty())) {
+        if (section.collisionChanged || (emptied && !packsToWrite.empty())) {
             std::vector<u32> orders;
             collision::CollisionChunkOrders(world, entry, orders);
             bool bad = false;

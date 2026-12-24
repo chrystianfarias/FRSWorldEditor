@@ -283,12 +283,11 @@ bool DiffSection(const nfs::World& world, const nfs::Section& section,
 
 bool DiffSectionBytes(const nfs::World& world, const nfs::Section& section, ByteSpan current,
                       u64 currentOffset, std::vector<SectionEdit>& out, std::wstring& error) {
-    const ByteSpan stream = world.StreamBytes();
-    if (section.originalStreamOffset + (u64)section.originalStreamSize > stream.size) {
+    const ByteSpan original = world.ShippedSection(section);
+    if (original.empty()) {
         error = L"The shipped section is not in the stream file.";
         return false;
     }
-    const ByteSpan original = stream.sub(section.originalStreamOffset, section.originalStreamSize);
     if (current.data == original.data && current.size == original.size) return true;
 
     const auto shipped = TopChunks(original, section.originalStreamOffset);
@@ -496,13 +495,12 @@ bool SwitchedOff(const TopChunk& top, std::vector<u8>& out) {
 bool BuildSection(const nfs::World& world, const nfs::Section& section,
                   const std::vector<SectionEdit>& edits, std::vector<u8>& out,
                   std::wstring& error) {
-    const bool emptyCity = world.EmptyCity() && !(section.number >= 2400 && section.number < 2700);
-    const ByteSpan stream = world.StreamBytes();
-    if (section.originalStreamOffset + (u64)section.originalStreamSize > stream.size) {
+    const bool emptyCity = world.Emptied(section.number);
+    const ByteSpan original = world.ShippedSection(section);
+    if (original.empty()) {
         error = L"The shipped section is not in the stream file.";
         return false;
     }
-    const ByteSpan original = stream.sub(section.originalStreamOffset, section.originalStreamSize);
     const auto shipped = TopChunks(original, section.originalStreamOffset);
 
     for (const SectionEdit& edit : edits)
@@ -655,9 +653,8 @@ bool BuildSection(const nfs::World& world, const nfs::Section& section,
 
 bool ShippedChunkData(const nfs::World& world, const nfs::Section& section, u32 id,
                       std::vector<u8>& data) {
-    const ByteSpan stream = world.StreamBytes();
-    if (section.originalStreamOffset + (u64)section.originalStreamSize > stream.size) return false;
-    const ByteSpan original = stream.sub(section.originalStreamOffset, section.originalStreamSize);
+    const ByteSpan original = world.ShippedSection(section);
+    if (original.empty()) return false;
     for (const TopChunk& top : TopChunks(original, section.originalStreamOffset)) {
         if (top.id != id) continue;
         data.assign(top.chunk.data.data, top.chunk.data.data + top.chunk.data.size);
@@ -669,9 +666,8 @@ bool ShippedChunkData(const nfs::World& world, const nfs::Section& section, u32 
 bool ShippedCollisionPacks(const nfs::World& world, const nfs::Section& section,
                            std::vector<nfs::CollisionPack>& packs) {
     packs.clear();
-    const ByteSpan stream = world.StreamBytes();
-    if (section.originalStreamOffset + (u64)section.originalStreamSize > stream.size) return false;
-    const ByteSpan original = stream.sub(section.originalStreamOffset, section.originalStreamSize);
+    const ByteSpan original = world.ShippedSection(section);
+    if (original.empty()) return false;
     for (const TopChunk& top : TopChunks(original, section.originalStreamOffset)) {
         if (top.id != nfs::kChunkCollisionPack) continue;
         nfs::CollisionPack pack;
@@ -684,6 +680,14 @@ bool PlanSectionFromEdits(const nfs::World& world, const nfs::Section& section,
                           const std::vector<SectionEdit>& edits,
                           std::vector<SpanOverlayInfo>& existing,
                           SectionSpanPlan& out, std::wstring& error) {
+    if (edits.empty() && world.Brought(section.number)) {
+        // Back to what was brought in: a section past the game's own has no
+        // bytes in its file, so its span is written with those.
+        const ByteSpan whole = world.ShippedSection(section);
+        if (whole.empty()) { error = L"The section as it was brought in is not there any more."; return false; }
+        PlanSectionSpans(world, section, std::vector<u8>(whole.begin(), whole.end()), existing, "edits", out);
+        return true;
+    }
     if (edits.empty()) {
         // Back to what the game shipped: the section's spans simply go.
         for (const SpanOverlayInfo& span : existing) {
@@ -749,7 +753,7 @@ void SelfTestSectionEdits(const nfs::World& world) {
 
         // None of them: the shipped bytes, exactly.
         std::vector<u8> none;
-        const ByteSpan original = stream.sub(section.originalStreamOffset, section.originalStreamSize);
+        const ByteSpan original = world.ShippedSection(section);
         const bool shipped = BuildSection(world, section, {}, none, error) &&
                              none.size() == original.size &&
                              std::memcmp(none.data(), original.data, original.size) == 0;

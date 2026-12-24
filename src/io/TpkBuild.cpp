@@ -27,6 +27,8 @@ constexpr size_t kHeight        = 0x46;
 constexpr size_t kWidthShift    = 0x48;   // log2 of the width
 constexpr size_t kHeightShift   = 0x49;
 constexpr size_t kMipCount      = 0x4E;
+constexpr size_t kAlphaUse      = 0x55;
+constexpr size_t kAlphaBlend    = 0x56;
 
 constexpr size_t kFormatFourCc = 0x14;
 
@@ -78,7 +80,7 @@ size_t TemplateFor(const std::vector<u8>& headers, size_t count, u32 fourcc,
 } // namespace
 
 bool BuildTpkTables(const TpkTables& original, const std::vector<NewTexture>& added,
-                    TpkTables& out, std::wstring& error) {
+                    TpkTables& out, std::wstring& error, bool onlyAdded) {
     if (original.headers.size() % kHeaderEntry) {
         error = L"The texture pack's header table is not a whole number of "
                 L"entries, so this section's pack was not understood.";
@@ -91,11 +93,16 @@ bool BuildTpkTables(const TpkTables& original, const std::vector<NewTexture>& ad
         return false;
     }
 
-    out = original;
+    if (onlyAdded && count == 0) {
+        error = L"The texture pack holds no texture to model new ones on.";
+        return false;
+    }
+
+    out = onlyAdded ? TpkTables{} : original;
 
     // Where the existing pixels end, which is where new ones can start.
     size_t pixelEnd = 0;
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count && !onlyAdded; ++i) {
         const size_t entry = i * kHeaderEntry;
         pixelEnd = std::max<size_t>(
             pixelEnd, Read32(original.headers, entry + kDataOffset) +
@@ -161,6 +168,10 @@ bool BuildTpkTables(const TpkTables& original, const std::vector<NewTexture>& ad
         out.headers[entry + kWidthShift]  = Log2(texture.width);
         out.headers[entry + kHeightShift] = Log2(texture.height);
         out.headers[entry + kMipCount]    = (u8)texture.mipCount;
+        if (texture.setAlpha) {
+            out.headers[entry + kAlphaUse]   = texture.alphaUse;
+            out.headers[entry + kAlphaBlend] = texture.alphaBlend;
+        }
 
         Write32(out.formats, slot * kFormatEntry + kFormatFourCc, texture.fourcc);
 

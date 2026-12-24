@@ -1754,6 +1754,14 @@ ground made for it"): the same alias, with none of the source's city.
   bake takes no light from the hidden city (`SetGameLight`); the patches carry
   a neutral grey ambient (0x707070).
 
+**Areas for maps** (`terrain -1`): an empty region without ground, for the
+Assetto Corsa maps brought into it (`io/TrackImport`). The maps are in its region
+file as in any other's; besides, city zones a map lies over are drawn together to
+a point where they stand (their numbers stay), the city's `0x3414A` zones under a
+map get type 0 in the region's Paths files, and the start markers of the template
+track and of the region's own stand on the first map's road. Tested on made-up
+files with `--track-selftest`, not in the game.
+
 Not yet tried in the game: whether a free-roam start (race type 0) on a track
 other than 4000 keeps the region's track, and whether Free Run without a
 course record behaves (FastTest/SkipFE turns such a race into a one-lap point

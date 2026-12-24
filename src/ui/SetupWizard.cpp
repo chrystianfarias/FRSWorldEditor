@@ -12,6 +12,7 @@
 #include <shobjidl.h>
 
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <vector>
 
@@ -43,12 +44,34 @@ bool DirectoryExists(const std::wstring& path) {
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// A path as typed or pasted: without the quotes Explorer's "Copy as path"
+// puts round it, the blanks and the last slash.
 std::wstring Trimmed(std::wstring path) {
-    while (!path.empty() && (path.back() == L'\\' || path.back() == L'/' || path.back() == L' '))
-        path.pop_back();
-    while (!path.empty() && path.front() == L' ') path.erase(path.begin());
-    if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"') path = path.substr(1, path.size() - 2);
+    for (wchar_t& c : path) if (c == L'/') c = L'\\';
+    const auto loose = [](wchar_t c) { return c == L'"' || c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; };
+    while (!path.empty() && (loose(path.back()) || path.back() == L'\\')) path.pop_back();
+    while (!path.empty() && loose(path.front())) path.erase(path.begin());
     return path;
+}
+
+std::wstring ParentOf(const std::wstring& path) {
+    const size_t slash = path.find_last_of(L'\\');
+    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
+}
+
+std::vector<std::wstring> FoldersIn(const std::wstring& folder) {
+    std::vector<std::wstring> out;
+    WIN32_FIND_DATAW found{};
+    HANDLE search = ::FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &found, FindExSearchLimitToDirectories, nullptr, 0);
+    if (search == INVALID_HANDLE_VALUE) return out;
+    do {
+        // Links are left out: some lead back up, and a search would go round.
+        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        const std::wstring name = found.cFileName;
+        if (name != L"." && name != L"..") out.push_back(folder + L"\\" + name);
+    } while (::FindNextFileW(search, &found));
+    ::FindClose(search);
+    return out;
 }
 
 std::wstring EditorFolder() {
@@ -62,7 +85,10 @@ std::wstring EditorFolder() {
 // What the release package carries for the game, beside the editor.
 std::wstring PayloadFolder() { return EditorFolder() + L"\\game"; }
 
-std::wstring Md5OfFile(const std::wstring& path) {
+// The MD5 of an executable as it was before the "4 GB patch": that flag of the
+// header (large address aware) is taken as not set, since it changes nothing
+// the plugins look at and most players' games have it.
+std::wstring Md5OfExecutable(const std::wstring& path) {
     std::wstring result;
     HANDLE file = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                 FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -73,9 +99,15 @@ std::wstring Md5OfFile(const std::wstring& path) {
         BCRYPT_SUCCESS(::BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0))) {
         std::vector<unsigned char> buffer(1 << 16);
         DWORD read = 0;
-        bool ok = true;
-        while (::ReadFile(file, buffer.data(), (DWORD)buffer.size(), &read, nullptr) && read)
+        bool ok = true, first = true;
+        while (::ReadFile(file, buffer.data(), (DWORD)buffer.size(), &read, nullptr) && read) {
+            DWORD header = 0;
+            if (first && read > 0x40) std::memcpy(&header, buffer.data() + 0x3C, 4);
+            if (first && header && header < read - 0x18 && std::memcmp(buffer.data() + header, "PE\0\0", 4) == 0)
+                buffer[header + 0x16] &= (unsigned char)~IMAGE_FILE_LARGE_ADDRESS_AWARE;
+            first = false;
             ok = ok && BCRYPT_SUCCESS(::BCryptHashData(hash, buffer.data(), read, 0));
+        }
         unsigned char digest[16] = {};
         if (ok && BCRYPT_SUCCESS(::BCryptFinishHash(hash, digest, sizeof(digest), 0))) {
             wchar_t text[33] = {};
@@ -90,7 +122,7 @@ std::wstring Md5OfFile(const std::wstring& path) {
 }
 
 bool SupportedExecutable(const std::wstring& folder) {
-    const std::wstring md5 = Md5OfFile(folder + L"\\SPEED2.EXE");
+    const std::wstring md5 = Md5OfExecutable(folder + L"\\SPEED2.EXE");
     wchar_t expected[33] = {};
     ::MultiByteToWideChar(CP_ACP, 0, kSupportedMd5, -1, expected, 33);
     return md5 == expected;
@@ -377,6 +409,33 @@ bool RowValid(int row, const std::wstring& folder) {
     }
 }
 
+// The folder of the row's game from what was typed or chosen: the game's
+// program itself, a folder inside the game's (TRACKS, scripts), or -- with
+// `search`, which reads the disk and is not for every key pressed -- one the
+// game's folder is in, up to two levels either way. What was given, cleaned
+// of quotes, when none of them is it.
+std::wstring ResolveRow(int row, const std::wstring& typed, bool search) {
+    std::wstring folder = Trimmed(typed);
+    if (folder.empty()) return folder;
+    if (FileExists(folder)) folder = ParentOf(folder);
+    if (RowValid(row, folder)) return folder;
+    std::wstring up = folder;
+    for (int k = 0; k < 2; ++k)
+        if (up = ParentOf(up); RowValid(row, up)) return up;
+    if (!search) return folder;
+    std::vector<std::wstring> level{ folder };
+    for (int depth = 0; depth < 2; ++depth) {
+        std::vector<std::wstring> next;
+        for (const std::wstring& at : level)
+            for (std::wstring& inside : FoldersIn(at)) {
+                if (RowValid(row, inside)) return inside;
+                if (next.size() < 500) next.push_back(std::move(inside));
+            }
+        level = std::move(next);
+    }
+    return folder;
+}
+
 // What one game's row says under its folder.
 std::wstring DescribeRow(int row, const std::wstring& folder) {
     if (folder.empty())
@@ -409,7 +468,7 @@ void DescribeFolder(HWND dialog) {
     bool wrong = false;
     std::vector<int> found;
     for (int row = 0; row < kRows; ++row) {
-        const std::wstring folder = Trimmed(TextOf(dialog, kRowControls[row].path));
+        const std::wstring folder = ResolveRow(row, TextOf(dialog, kRowControls[row].path), false);
         SetText(dialog, kRowControls[row].status, DescribeRow(row, folder));
         if (!folder.empty() && !RowValid(row, folder)) wrong = true;
         // Most Wanted's worlds open in a later version: listed once the reader is there.
@@ -440,8 +499,16 @@ int MainRow(HWND dialog) {
     return selected < 0 ? -1 : (int)::SendMessageW(combo, CB_GETITEMDATA, (WPARAM)selected, 0);
 }
 
-void BrowseForFolder(HWND dialog, int field = IDC_SETUP_PATH,
-                     const wchar_t* title = L"The game folder: SPEED2.EXE (Underground 2), speed.exe (Underground), nfsw.exe (World)") {
+// The field shows the folder that was found for what is in it.
+void SettleRow(HWND dialog, int row) {
+    const std::wstring typed = TextOf(dialog, kRowControls[row].path);
+    const std::wstring folder = ResolveRow(row, typed, true);
+    if (folder != typed && RowValid(row, folder)) SetText(dialog, kRowControls[row].path, folder);
+}
+
+void BrowseForFolder(HWND dialog, int row) {
+    const int field = kRowControls[row].path;
+    const wchar_t* title = kRowControls[row].browseTitle;
     IFileOpenDialog* picker = nullptr;
     if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_PPV_ARGS(&picker))))
@@ -464,6 +531,7 @@ void BrowseForFolder(HWND dialog, int field = IDC_SETUP_PATH,
             if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
                 SetText(dialog, field, path);
                 ::CoTaskMemFree(path);
+                SettleRow(dialog, row);
             }
             item->Release();
         }
@@ -493,9 +561,10 @@ INT_PTR CALLBACK FolderPage(HWND dialog, UINT message, WPARAM wParam, LPARAM lPa
             ::RemovePropW(dialog, L"FRSMainRow");
             break;
         case WM_COMMAND:
-            for (const RowControls& row : kRowControls) {
-                if (LOWORD(wParam) == row.browse) BrowseForFolder(dialog, row.path, row.browseTitle);
-                if (LOWORD(wParam) == row.path && HIWORD(wParam) == EN_CHANGE) DescribeFolder(dialog);
+            for (int row = 0; row < kRows; ++row) {
+                if (LOWORD(wParam) == kRowControls[row].browse) BrowseForFolder(dialog, row);
+                if (LOWORD(wParam) == kRowControls[row].path && HIWORD(wParam) == EN_CHANGE) DescribeFolder(dialog);
+                if (LOWORD(wParam) == kRowControls[row].path && HIWORD(wParam) == EN_KILLFOCUS) SettleRow(dialog, row);
             }
             return TRUE;
         case WM_NOTIFY:
@@ -506,10 +575,10 @@ INT_PTR CALLBACK FolderPage(HWND dialog, UINT message, WPARAM wParam, LPARAM lPa
                 case PSN_WIZNEXT: {
                     Wizard* wizard = WizardOf(dialog);
                     SetupChoices& c = wizard->choices;
-                    c.underground2Folder = Trimmed(TextOf(dialog, IDC_SETUP_PATH));
-                    c.underground1Folder = Trimmed(TextOf(dialog, IDC_SETUP_U1_PATH));
-                    c.mostWantedFolder = Trimmed(TextOf(dialog, IDC_SETUP_MW_PATH));
-                    c.worldFolder = Trimmed(TextOf(dialog, IDC_SETUP_WORLD_PATH));
+                    c.underground2Folder = ResolveRow(kRowUnderground2, TextOf(dialog, IDC_SETUP_PATH), false);
+                    c.underground1Folder = ResolveRow(kRowUnderground1, TextOf(dialog, IDC_SETUP_U1_PATH), false);
+                    c.mostWantedFolder = ResolveRow(kRowMostWanted, TextOf(dialog, IDC_SETUP_MW_PATH), false);
+                    c.worldFolder = ResolveRow(kRowWorld, TextOf(dialog, IDC_SETUP_WORLD_PATH), false);
                     const int main = MainRow(dialog);
                     const std::wstring* folders[kRows] = { &c.underground2Folder, &c.underground1Folder,
                                                            &c.mostWantedFolder, &c.worldFolder };
@@ -781,8 +850,35 @@ std::wstring DetectGameFolder() {
         for (const wchar_t* tail : { L":\\Games\\NFSU2", L":\\Games\\Need for Speed Underground 2",
                                      L":\\NFSU2" })
             candidates.push_back(std::wstring(1, drive) + tail);
+    // The editor unpacked into the game's folder, or into one inside it.
+    for (std::wstring at = EditorFolder(); at.size() > 3; at = ParentOf(at)) candidates.push_back(at);
     for (const std::wstring& folder : candidates)
         if (IsGameFolder(folder)) return folder;
+
+    // What Windows' list of installed programs says.
+    for (HKEY root : roots)
+        for (DWORD view : views) {
+            HKEY list = nullptr;
+            if (::RegOpenKeyExW(root, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ | view, &list) != ERROR_SUCCESS) continue;
+            std::wstring found;
+            wchar_t name[256];
+            for (DWORD k = 0, length = 256; found.empty() && ::RegEnumKeyExW(list, k, name, &length, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS; ++k, length = 256)
+                for (const wchar_t* value : { L"InstallLocation", L"DisplayIcon", L"UninstallString" }) {
+                    wchar_t path[MAX_PATH * 2] = {};
+                    DWORD bytes = sizeof(path);
+                    if (::RegGetValueW(list, name, value, RRF_RT_REG_SZ, nullptr, path, &bytes) != ERROR_SUCCESS || !path[0]) continue;
+                    // C:\Games\X\SPEED2.EXE,0 or "C:\Games\X\uninst.exe" /S: up to the program's name.
+                    std::wstring folder = path, lower = path;
+                    for (wchar_t& c : lower) c = (wchar_t)::towlower(c);
+                    if (const size_t end = lower.find(L".exe"); end != std::wstring::npos) folder.resize(end + 4);
+                    folder = Trimmed(folder);
+                    if (FileExists(folder)) folder = ParentOf(folder);
+                    // Any program can be in this list: only the game itself will do.
+                    if (IsGameFolder(folder) && FileExists(folder + L"\\SPEED2.EXE")) { found = folder; break; }
+                }
+            ::RegCloseKey(list);
+            if (!found.empty()) return found;
+        }
     return std::wstring();
 }
 

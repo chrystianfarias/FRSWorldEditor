@@ -189,7 +189,7 @@ u64 TextureDataBytes(const std::vector<u8>& section) {
 
 bool WriteTexturePack(ChunkWriter& writer, const u8* stream, u64 sectionOffset,
                       const ChunkSpan& pack, const std::vector<NewTexture>& textures,
-                      std::wstring& error) {
+                      std::wstring& error, bool onlyAdded = false) {
     const std::vector<ChunkSpan> blocks =
         Children(stream, sectionOffset, pack.payload, pack.payloadSize);
 
@@ -230,7 +230,7 @@ bool WriteTexturePack(ChunkWriter& writer, const u8* stream, u64 sectionOffset,
     }
 
     TpkTables rebuilt;
-    if (!BuildTpkTables(original, textures, rebuilt, error)) return false;
+    if (!BuildTpkTables(original, textures, rebuilt, error, onlyAdded)) return false;
 
     const std::vector<u8> packedPixels = rebuilt.pixels;
 
@@ -610,7 +610,7 @@ u32 SectionGeometrySize(const std::vector<u8>& section) {
 }
 
 bool RebuildTexturePackChunk(ByteSpan pack, u64 fileOffset, const std::vector<NewTexture>& textures,
-                             std::vector<u8>& out, std::wstring& error) {
+                             std::vector<u8>& out, std::wstring& error, bool onlyAdded) {
     if (pack.size < 8 || Read32(pack.data) != nfs::kChunkTexturePack) {
         error = L"That is not a texture pack.";
         return false;
@@ -624,5 +624,5 @@ bool RebuildTexturePackChunk(ByteSpan pack, u64 fileOffset, const std::vector<Ne
 
     out.clear();
     ChunkWriter writer{ out, fileOffset };
-    return WriteTexturePack(writer, pack.data, fileOffset, span, textures, error);
+    return WriteTexturePack(writer, pack.data, fileOffset, span, textures, error, onlyAdded);
 }

@@ -1,4 +1,5 @@
 #include "core/Log.h"
+#include "io/TrackSelfTest.h"
 #include "ui/MainWindow.h"
 #include "ui/SetupWizard.h"
 #include "ui/U1Library.h"
@@ -6,7 +7,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <string>
+#include <vector>
 #include <shellapi.h>
 
 // Opt in to the version 6 common controls so the tree view and status bar use
@@ -50,7 +53,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
         LPWSTR* args = ::CommandLineToArgvW(::GetCommandLineW(), &count);
         const bool selfTest = args && count >= 3 && ::lstrcmpiW(args[1], L"--u1-selftest") == 0;
         const std::wstring folder = selfTest ? args[2] : L"";
+        // The import of Assetto Corsa tracks (io/TrackSelfTest.h), likewise.
+        const bool trackTest = args && count >= 5 && ::lstrcmpiW(args[1], L"--track-selftest") == 0;
+        std::vector<std::wstring> rest;
+        for (int k = 2; trackTest && k < count; ++k) rest.push_back(args[k]);
         if (args) ::LocalFree(args);
+        if (trackTest) {
+            if (!::GetStdHandle(STD_OUTPUT_HANDLE) && ::AttachConsole(ATTACH_PARENT_PROCESS)) (void)std::freopen("CONOUT$", "w", stdout);
+            const int result = RunTrackSelfTest(rest[0], rest[1], { rest.begin() + 2, rest.end() });
+            std::fflush(stdout);
+            ::CoUninitialize();
+            return result;
+        }
         if (selfTest) {
             const int result = RunU1SelfTest(folder);
             ::CoUninitialize();

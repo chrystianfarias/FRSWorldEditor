@@ -73,6 +73,11 @@ void PlanSectionSpans(const nfs::World& world, const nfs::Section& section,
 // opened again for the editor to see them where they now are.
 size_t RepairOverlappingSpans(const nfs::World& world, const std::wstring& modelsFolder);
 
+// Called after sections the editor brought in (numbers past the game's own)
+// were edited: their place and size are in the region file only, which has to
+// be written again. Set by io/RegionImport.cpp.
+void (*&BroughtSectionsWritten())(const std::wstring& modelsFolder, const std::wstring& region);
+
 // Writes the spans, then removes the ones they supersede -- in that order, so
 // a failure part way leaves the old edit in force rather than none. Returns
 // how many were written.

@@ -54,6 +54,20 @@ public:
 
     // The command Ctrl+Z sends (Collision > Undo), for a tool that takes it first.
     static constexpr int kUndoCommand = 44004;
+    // Collision > Make Collision for Selected Objects (Ctrl+Shift+K).
+    static constexpr int kGenerateCommand = 44010;
+    // Collision > Automatic collision for barriers / for every object placed.
+    static constexpr int kAutoBarriersCommand = 44090, kAutoAllCommand = 44091;
+
+    // Whether an object of this model just placed gets its collision at once:
+    // barriers, fences, walls and rails with "barriers" on, anything with
+    // "every object" on. Both are off until asked for.
+    bool WantsAutoCollision(const std::string& modelName) const;
+    static bool LooksLikeBarrier(const std::string& modelName);
+    bool AutoBarriers() const { return autoBarriers_; }
+    bool AutoAll() const { return autoAll_; }
+    void SetAutoBarriers(bool on);
+    void SetAutoAll(bool on);
 
     // The edits themselves, for anything else that makes collision -- a road
     // tool, a generator. Call RefreshAfterEdit() after changing through it.
@@ -94,6 +108,7 @@ public:
 
 private:
     enum class Mode { None, Barrier, Wall, Ground };
+    bool autoBarriers_ = false, autoAll_ = false;
 
     nfs::World* World() const { return host_.world ? host_.world() : nullptr; }
     WorldRenderer& Renderer() const { return host_.viewport->GetRenderer(); }

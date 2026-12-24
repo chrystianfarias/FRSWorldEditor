@@ -465,8 +465,6 @@ bool PlanCollisionImport(const nfs::World& world, const std::wstring& objPath,
     std::vector<SpanOverlayInfo> existing;
     ListSpanOverlays(modelsFolder, world.Region(), existing);
 
-    const ByteSpan stream = world.StreamBytes();
-
     for (const ObjCollisionObject& object : objects) {
         const std::wstring objectName = Widen(object.name);
         const ManifestObject* entry = FindObject(manifest, object.name);
@@ -500,9 +498,7 @@ bool PlanCollisionImport(const nfs::World& world, const std::wstring& objPath,
             base = &bases->at(object.name);
         } else if (matches(loaded->collision[entry->pack])) {
             base = &loaded->collision[entry->pack];
-        } else if (section->originalStreamOffset + (u64)section->originalStreamSize <= stream.size) {
-            const ByteSpan original =
-                stream.sub(section->originalStreamOffset, section->originalStreamSize);
+        } else if (const ByteSpan original = world.ShippedSection(*section); !original.empty()) {
             nfs::ChunkReader shippedReader(original, section->originalStreamOffset);
             nfs::Chunk chunk;
             u32 seenShipped = 0;

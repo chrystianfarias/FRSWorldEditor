@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cwchar>
 #include <cstring>
 
 namespace {
@@ -130,7 +131,13 @@ void PlanSectionSpans(const nfs::World& world, const nfs::Section& section,
     }
 
     const std::wstring region = world.Region();
-    const std::wstring name(section.name.begin(), section.name.end());
+    // One the editor brought in is named by its number (its letters are not
+    // all ones a file name can hold), and its table entry is made from the
+    // span file itself whenever the region file is written.
+    // (A map mod's own past Z are named so too, and have an entry like any other.)
+    const bool brought = world.Brought(section.number);
+    const std::wstring name = section.number >= 2700 ? std::to_wstring(section.number)
+                                      : std::wstring(section.name.begin(), section.name.end());
 
     SectionSpan body;
     body.name = label + " (section " + section.name + ")";
@@ -142,7 +149,7 @@ void PlanSectionSpans(const nfs::World& world, const nfs::Section& section,
     out.tableChanged = offset != section.originalStreamOffset ||
                        size != section.originalStreamSize ||
                        geometry != section.originalOtherSize;
-    if (out.tableChanged) {
+    if (out.tableChanged && !brought) {
         SectionSpan table;
         table.name = "section " + section.name + " in the region table";
         table.key = region + L"-" + name + L"-table";
@@ -242,11 +249,42 @@ size_t RepairOverlappingSpans(const nfs::World& world, const std::wstring& model
     return moved;
 }
 
+void (*&BroughtSectionsWritten())(const std::wstring&, const std::wstring&) {
+    static void (*hook)(const std::wstring&, const std::wstring&) = nullptr;
+    return hook;
+}
+
+namespace {
+// <REGION>-<number>-stream of a section past the game's own: its number, or 0.
+u32 BroughtNumber(const std::wstring& key, const std::wstring& region) {
+    if (key.compare(0, region.size() + 1, region + L"-") != 0) return 0;
+    const wchar_t* at = key.c_str() + region.size() + 1;
+    wchar_t* end = nullptr;
+    const unsigned long number = std::wcstoul(at, &end, 10);
+    return end != at && std::wcscmp(end, L"-stream") == 0 && number >= 2700 && number < 6400 ? (u32)number : 0;
+}
+} // namespace
+
 size_t WriteSectionSpans(const std::vector<SectionSpan>& spans,
                          const std::vector<std::wstring>& superseded,
                          const std::wstring& modelsFolder, const std::wstring& region) {
     size_t written = 0;
     std::vector<std::wstring> writtenPaths;
+    // The first edit of a section that was brought in keeps it as it was: the
+    // span file is all there is of it.
+    bool brought = false;
+    for (const SectionSpan& span : spans) {
+        const u32 number = span.layoutFile ? 0 : BroughtNumber(span.key, region);
+        if (!number) continue;
+        const std::wstring now = modelsFolder + L"\\" + span.key + L".frssection";
+        const std::wstring base = modelsFolder + L"\\" + region + L"-" + std::to_wstring(number) + L"-base.frsbase";
+        if (::GetFileAttributesW(now.c_str()) == INVALID_FILE_ATTRIBUTES) continue;   // being brought in now
+        brought = true;
+        if (::GetFileAttributesW(base.c_str()) == INVALID_FILE_ATTRIBUTES && !::CopyFileW(now.c_str(), base.c_str(), TRUE)) {
+            LOG_ERROR("could not keep %S as it was brought in; nothing written", now.c_str());
+            return 0;
+        }
+    }
     for (const SectionSpan& span : spans) {
         if (WriteSpanOverlay(modelsFolder, region, span.name, span.fileOffset, span.layoutFile,
                              span.bytes, span.key)) {
@@ -266,5 +304,6 @@ size_t WriteSectionSpans(const std::vector<SectionSpan>& spans,
         else
             LOG_WARN("could not remove %S", path.c_str());
     }
+    if (brought && BroughtSectionsWritten()) BroughtSectionsWritten()(modelsFolder, region);
     return written;
 }

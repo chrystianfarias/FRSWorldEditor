@@ -377,7 +377,40 @@ void RunCollisionSelfTest(nfs::World& world) {
 // Setup
 // ---------------------------------------------------------------------------
 
+namespace {
+bool ReadFlag(const wchar_t* name, bool missing) {
+    DWORD stored = 0, size = sizeof(stored);
+    return ::RegGetValueW(HKEY_CURRENT_USER, L"Software\\FRSWorldEditor", name, RRF_RT_REG_DWORD, nullptr, &stored, &size) == ERROR_SUCCESS
+               ? stored != 0 : missing;
+}
+void WriteFlag(const wchar_t* name, bool on) {
+    HKEY key = nullptr;
+    const DWORD value = on ? 1 : 0;
+    if (::RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FRSWorldEditor", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) return;
+    ::RegSetValueExW(key, name, 0, REG_DWORD, (const BYTE*)&value, sizeof(value));
+    ::RegCloseKey(key);
+}
+} // namespace
+
+bool CollisionTools::LooksLikeBarrier(const std::string& modelName) {
+    std::string name = modelName;
+    for (char& c : name) c = (char)std::toupper((unsigned char)c);
+    for (const char* word : { "BARRIER", "FENCE", "RAIL", "GUARD", "WALL", "BLOCK", "JERSEY", "TYRE", "TIRE", "ARMCO", "BARRICADE",
+                              "BOLLARD", "GATE", "KERB", "CURB" })
+        if (name.find(word) != std::string::npos) return true;
+    return false;
+}
+
+bool CollisionTools::WantsAutoCollision(const std::string& modelName) const {
+    return autoAll_ || (autoBarriers_ && LooksLikeBarrier(modelName));
+}
+
+void CollisionTools::SetAutoBarriers(bool on) { autoBarriers_ = on; WriteFlag(L"AutoBarrierCollision", on); if (host_.menuChecks) host_.menuChecks(); }
+void CollisionTools::SetAutoAll(bool on) { autoAll_ = on; WriteFlag(L"AutoObjectCollision", on); if (host_.menuChecks) host_.menuChecks(); }
+
 void CollisionTools::OnCreate() {
+    autoBarriers_ = ReadFlag(L"AutoBarrierCollision", false);
+    autoAll_ = ReadFlag(L"AutoObjectCollision", false);
     host_.viewport->AddTool(this);
     undo::Register(this);
     BuildMenu();
@@ -436,6 +469,8 @@ void CollisionTools::BuildMenu() {
     ::AppendMenuW(popup_, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(popup_, MF_STRING, kIdGenerate, L"Make Collision for Selected &Objects\tCtrl+Shift+K");
     ::AppendMenuW(popup_, MF_STRING, kIdRoadGround, L"Add Missing &Road Collision for Selection");
+    ::AppendMenuW(popup_, MF_STRING, kAutoBarriersCommand, L"Automatic Collision for Placed &Barriers, Fences and Walls");
+    ::AppendMenuW(popup_, MF_STRING, kAutoAllCommand, L"Automatic Collision for &Every Object Placed");
     ::AppendMenuW(popup_, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(popup_, MF_STRING, kIdUndo, L"&Undo (collision and objects)\tCtrl+Z");
     ::AppendMenuW(popup_, MF_STRING, ID_OBJECT_SAVE, L"Write Edits to the &Game\tCtrl+Shift+S");
@@ -467,6 +502,8 @@ void CollisionTools::UpdateMenuChecks(HMENU menu) {
         ::CheckMenuItem(menu, (UINT)id, MF_BYCOMMAND | (on ? MF_CHECKED : MF_UNCHECKED));
     };
     check(kIdRaceGroups, Renderer().RaceGroupsVisible());
+    check(kAutoBarriersCommand, autoBarriers_);
+    check(kAutoAllCommand, autoAll_);
     check(kIdBarrier, mode_ == Mode::Barrier);
     check(kIdWall, mode_ == Mode::Wall);
     check(kIdGround, mode_ == Mode::Ground);
@@ -701,6 +738,8 @@ bool CollisionTools::OnCommand(int id) {
         case kIdRoadGround:
             if (World() && World()->IsWorld()) GenerateForSelection(true);
             return true;
+        case kAutoBarriersCommand: SetAutoBarriers(!autoBarriers_); return true;
+        case kAutoAllCommand: SetAutoAll(!autoAll_); return true;
         case kIdGenerate:
         case IDC_PROP_COLLISION:
             GenerateForSelection();

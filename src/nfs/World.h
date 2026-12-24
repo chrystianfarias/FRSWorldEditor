@@ -15,6 +15,7 @@
 #include "nfs/SolidList.h"
 #include "nfs/TexturePack.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -155,6 +156,18 @@ public:
     // An empty region the editor made (nfs/CustomRegions.h): its source's city
     // hidden, and taken out of every section it saves.
     bool EmptyCity() const { return emptyCity_; }
+    // A section whose shipped content an empty region does without: the city's
+    // (A to T and what else has a place). Not the libraries every zone shares,
+    // and not what was brought in from elsewhere (Brought), which is the
+    // region's own.
+    bool Emptied(u32 number) const { return emptyCity_ && (number < 2400 || (number >= 2700 && !Brought(number))); }
+    // A section the editor brought in (io/TrackImport.h, io/RegionImport.h).
+    // They are numbered past Z, 2700 and up -- and so are the sections of a
+    // map mod that added cities to the game's files, which are the game's own.
+    bool Brought(u32 number) const {
+        return number >= 2700 && !std::binary_search(ownPastZ_.begin(), ownPastZ_.end(), number);
+    }
+    bool BroughtZone(u32 zone) const { return zone >= 2700 && Brought(zone + Visibility().CollisionBase()); }
     // Underground 1: the track whose bundle the region was opened with.
     u32  TrackNumber() const { return trackNumber_; }
 
@@ -168,6 +181,12 @@ public:
     // The mapped stream, for anything that has to work in file bytes rather
     // than in parsed geometry -- rebuilding a section, for one.
     ByteSpan StreamBytes() const { return stream_.Span(); }
+    // The section as it stood before anyone edited it, which every edit is
+    // measured against: the shipped bytes; or, for a section the editor
+    // brought in (numbers past the game's, io/TrackImport.h, io/RegionImport.h),
+    // what was brought in -- kept as <REGION>-<number>-base.frsbase from its
+    // first edit on, the section itself until then. Empty when there is none.
+    ByteSpan ShippedSection(const Section& section) const;
 
     // A section's bytes as the editor reads them: the rebuilt span when an
     // earlier import replaced the section, the stream file otherwise. Building
@@ -179,6 +198,9 @@ public:
     // The layout file (L4Rx.BUN) as shipped, and the spans the models folder
     // lays over it and the stream.
     ByteSpan LayoutBytes() const { return LayoutSpan(); }
+    // The region file as the game is served it when whole regions or tracks
+    // were brought in; empty otherwise. Edited zone lists are folded in.
+    const std::vector<u8>& ServedLayout() const { return served_; }
     const std::vector<SpanOverlay>& Spans() const { return spans_; }
 
     // Parses a section if it has not been parsed yet. Returns nullptr when the
@@ -412,6 +434,9 @@ private:
     // the game will, or the viewport shows the shipped geometry while the game
     // shows the edited one.
     std::vector<SpanOverlay> spans_;
+    mutable std::unordered_map<u32, std::vector<u8>> importBases_;   // section number -> as brought in
+    std::vector<u32> ownPastZ_;   // the shipped table's numbers past Z, sorted (nfs/CustomRegions.h)
+    std::vector<u8> served_;   // the region file with what was brought in, when there is any
     Preculler    preculler_;
 
     std::vector<std::unique_ptr<LoadedSection>> loaded_;

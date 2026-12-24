@@ -35,6 +35,8 @@ struct DriveModeHost {
     std::function<std::wstring()> gameFolder;
     // The ground under the middle of the view, as for placing an object.
     std::function<bool(Vec3&)> viewCentre;
+    // The start point put down by hand (ui/SpawnTools.h), if there is one.
+    std::function<bool(Vec3&, float& headingDegrees)> spawnPoint;
     std::function<void(const std::wstring&)> status;
     std::function<void()> menuChecks;
 };
@@ -79,6 +81,9 @@ public:
     void ReleaseGpu() override;
 
 private:
+    void CatchFall();
+    Vec3  safePoint_{};
+    float safeHeading_ = 0.0f, safeClock_ = 0.0f;
     struct Pose {
         Vec3 position;              // the model's origin (CarState geometry position)
         Vec3 axes[3];               // forward, left, up

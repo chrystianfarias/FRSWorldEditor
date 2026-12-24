@@ -24,6 +24,7 @@ std::wstring Widen(const std::string& text) { return std::wstring(text.begin(), 
 struct Row {
     const nfs::Section* section = nullptr;   // null for a vertex overlay
     size_t edit = 0;                         // index into that section's edits
+    std::vector<size_t> more;                // and further ones the row stands for
     std::wstring overlayPath;                // a .frsmesh file
     const void* extraOwner = nullptr;        // an extension's edit: its owner and index
     size_t extra = 0;
@@ -70,8 +71,18 @@ void Collect(State& state) {
         state.edits.push_back(std::move(edits));
     }
     for (size_t s = 0; s < state.sections.size(); ++s) {
+        // Hundreds of the map's own objects deleted in one section (all of a
+        // map deleted with Ctrl+A, Del): one row for them, or filling the list
+        // takes minutes.
+        const size_t natives = (size_t)std::count_if(state.edits[s].begin(), state.edits[s].end(),
+            [](const SectionEdit& e) { return e.kind == SectionEdit::Kind::NativeDeleted; });
+        size_t together = SIZE_MAX;
         for (size_t e = 0; e < state.edits[s].size(); ++e) {
             const SectionEdit& edit = state.edits[s][e];
+            if (natives > 40 && edit.kind == SectionEdit::Kind::NativeDeleted && together != SIZE_MAX) {
+                state.rows[together].more.push_back(e);
+                continue;
+            }
             if (edit.kind == SectionEdit::Kind::Collision && state.collisionLogged &&
                 state.collisionLogged(state.sections[s]->name))
                 continue;
@@ -82,6 +93,11 @@ void Collect(State& state) {
             row.kind = EditKindName(edit.kind);
             row.what = Widen(edit.label);
             row.detail = edit.detail;
+            if (natives > 40 && edit.kind == SectionEdit::Kind::NativeDeleted) {
+                together = state.rows.size();
+                row.what = std::to_wstring(natives) + L" of the map's own objects";
+                row.detail.clear();
+            }
             state.rows.push_back(std::move(row));
         }
     }
@@ -127,8 +143,11 @@ bool RevertRows(HWND dialog, const std::set<size_t>& ticked, State& state) {
         const std::vector<SectionEdit>& edits = state.edits[s];
         std::vector<bool> drop(edits.size(), false);
         for (const Row& row : state.rows)
-            if (row.section == &section)
-                drop[row.edit] = ticked.count((size_t)(&row - state.rows.data())) != 0;
+            if (row.section == &section) {
+                const bool goes = ticked.count((size_t)(&row - state.rows.data())) != 0;
+                drop[row.edit] = goes;
+                for (const size_t e : row.more) drop[e] = goes;
+            }
         if (std::none_of(drop.begin(), drop.end(), [](bool d) { return d; })) continue;
 
         // A model copied in takes the placements that use it along.

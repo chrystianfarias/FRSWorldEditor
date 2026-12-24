@@ -166,12 +166,18 @@ private:
     // Copies the selected objects -- placed ones or the map's own -- and puts
     // copies at the view centre, keeping their layout.
     void CopySelection();
-    void PasteClipboard();
+    // At the view centre, or (Ctrl+D) moved by `shift` from where the copied ones stand.
+    void PasteClipboard(const Vec3* moved = nullptr);
+    void SelectAllObjects();
+    void CutSelection();
+    void DuplicateSelection();
     void SnapSelectedPlacement();
 
     // The ground under the middle of the view, onto the collision when there
     // is some there. False when the view looks at nothing near.
     bool ViewCentrePoint(Vec3& point);
+    // The ground under a pixel of the view, as for placing an object.
+    bool GroundAtPixel(int x, int y, Vec3& point);
 
     // The extension that owns a catalogue or edits row, or null.
     EditorExtension* ExtensionOf(const void* owner) const;
@@ -247,6 +253,8 @@ private:
     void DrawViewModes();
     class MeshTools* meshTools_ = nullptr;   // one of extensions_
     class ZoneTools* zoneTools_ = nullptr;   // one of extensions_
+    class TrackTools* trackTools_ = nullptr; // one of extensions_
+    class SpawnTools* spawnTools_ = nullptr; // one of extensions_
     // The Explorer's Online tab: Sketchfab models (ui/OnlineLibrary.h).
     std::unique_ptr<OnlineLibrary> online_;
     void PlaceOnlineModel();

@@ -23,7 +23,7 @@ struct NewRegion {
     // (terrain/Procedural.h). Its track has no traffic (MaxTrafficCars 0):
     // the source's road graph is kept only so a reset car has somewhere to go.
     bool empty = false;
-    int  preset = 1;
+    int  preset = 1;                  // -1: no ground, an area for maps
     float size = 2000.0f;
     u32  seed = 1;
 };
@@ -38,6 +38,9 @@ bool RegionStart(const std::wstring& gameFolder, const nfs::CustomRegion& region
 // wrote for the region (<models>\<R>-<SECTION>-stream.frssection), so none of
 // the source's city is ever streamed in. Lists only shrink, in place: nothing
 // in the file moves. Nothing happens for a region that is not empty.
+// An empty region's sections with something in them: the ones the editor wrote.
+// Not what was brought in (2700 and up). Nothing for a region that is not empty.
+std::vector<u32> WrittenSections(const std::wstring& gameFolder, const std::wstring& region);
 bool ApplyEmptyRegionLists(std::vector<u8>& layout, const std::wstring& gameFolder, const std::wstring& region,
                            std::wstring& error);
 

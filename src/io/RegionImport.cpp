@@ -2,14 +2,19 @@
 
 #include "core/Log.h"
 #include "io/DistrictFog.h"
+#include "io/TrackImport.h"
 #include "io/MeshOverlay.h"
+#include "io/RegionCreate.h"
 #include "io/SectionRebuild.h"
 #include "io/SectionSplice.h"
+#include "nfs/CustomRegions.h"
 #include "nfs/ChunkIds.h"
 #include "nfs/ChunkReader.h"
 #include "nfs/Collision.h"
 #include "nfs/SceneryEdit.h"
 #include "nfs/World.h"
+
+#include "clipper2/clipper.engine.h"
 
 #include <windows.h>
 
@@ -20,6 +25,7 @@
 #include <cwctype>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 
 namespace io {
@@ -310,6 +316,18 @@ std::wstring SpanKey(const std::wstring& target, u32 number) {
     return target + L"-" + std::to_wstring(number) + L"-stream";
 }
 
+// Sections brought in that are edited later move and grow like any other, but
+// their table entries are made here.
+const bool g_hooked = [] {
+    BroughtSectionsWritten() = [](const std::wstring& models, const std::wstring& region) {
+        const size_t slash = models.find_last_of(L"\\/");
+        std::wstring message;
+        if (slash != std::wstring::npos && !WriteFogToGame(models.substr(0, slash), region, message))
+            LOG_ERROR("the region file could not follow the edited sections: %S", message.c_str());
+    };
+    return true;
+}();
+
 } // namespace
 
 // ---- the description
@@ -410,7 +428,7 @@ std::vector<Vec2> SectionCentres(const std::wstring& gameFolder, const std::wstr
     for (const auto& e : entries) {
         const u32 number = Get32(e.data() + 8);
         const float x = GetF(e.data() + 0x24), y = GetF(e.data() + 0x28);
-        if (number >= 100 && number / 100 < 24 && (x != 0.0f || y != 0.0f)) out.push_back({ x, y });
+        if (number >= 100 && (number / 100 < 24 || number / 100 >= (u32)kFirstImportLetter) && (x != 0.0f || y != 0.0f)) out.push_back({ x, y });
     }
     return out;
 }
@@ -441,6 +459,12 @@ RegionImport SuggestImport(const std::wstring& gameFolder, const std::wstring& t
             taken.push_back({ p.x, p.y });
         }
     }
+    // Assetto Corsa tracks brought in take letters, and ground, too.
+    next = std::max(next, FirstFreeLetter(gameFolder, target));
+    std::vector<ImportedTrack> tracks;
+    ReadTracks(ModelsOf(gameFolder), target, tracks);
+    for (const ImportedTrack& t : tracks)
+        for (const TrackPiece& piece : t.pieces) taken.push_back({ piece.x, piece.y });
     const std::vector<Vec2> own = centres(source);
     RegionImport r;
     r.source = source;
@@ -508,7 +532,12 @@ bool RemoveImportSpans(const std::wstring& gameFolder, const std::wstring& targe
         if (dash == std::wstring::npos || dash + 1 >= file.size() || !iswdigit(file[dash + 1])) continue;
         const int letter = (int)(std::wcstoul(file.c_str() + dash + 1, nullptr, 10) / 100);
         if (letter >= import.firstLetter && letter < import.firstLetter + (int)letters.size())
-            if (::DeleteFileW(span.path.c_str())) ++removed;
+            if (::DeleteFileW(span.path.c_str())) {
+                ++removed;
+                // What an edit kept of it as it was goes with it.
+                const size_t tail = span.path.rfind(L"-stream.frssection");
+                if (tail != std::wstring::npos) ::DeleteFileW((span.path.substr(0, tail) + L"-base.frsbase").c_str());
+            }
     }
     LOG_INFO("import: %zu spans of %S taken out", removed, import.source.c_str());
     return true;
@@ -544,7 +573,7 @@ bool BakeImport(const nfs::World& target, const std::wstring& gameFolder, const 
     };
     u64 highest = target.StreamBytes().size;
     for (const nfs::Section& s : target.Table().Sections())
-        if (s.number / 100 < (u32)kFirstImportLetter) highest = std::max<u64>(highest, s.streamOffset + s.streamSize);
+        if (!target.Brought(s.number)) highest = std::max<u64>(highest, s.streamOffset + s.streamSize);
     for (const SpanOverlayInfo& span : existing)
         if (!span.layoutFile && !mine(span)) highest = std::max<u64>(highest, span.fileOffset + span.byteCount);
 
@@ -595,7 +624,7 @@ bool BakeImport(const nfs::World& target, const std::wstring& gameFolder, const 
                  import.source.c_str(), sections, instances, polygons, (wchar_t)(L'A' + import.firstLetter - 1));
     message = text;
     if (dropped) {
-        ::swprintf_s(text, L" %zu collision polygons lie past 4096 m from the middle of the map, where the game's "
+        ::swprintf_s(text, L" %zu collision polygons lie too far from the middle of the map, where the game's "
                            L"collision cannot reach: that part is drawn but has no collision.", dropped);
         message += text;
         LOG_WARN("import: %zu collision polygons of %S past the collision range left out", dropped, import.source.c_str());
@@ -610,8 +639,11 @@ bool BakeImport(const nfs::World& target, const std::wstring& gameFolder, const 
 
 bool ApplyImports(std::vector<u8>& layout, const std::wstring& gameFolder, const std::wstring& target,
                   std::wstring& error) {
-    const std::vector<u8> shipped = ReadWhole(gameFolder + L"\\TRACKS\\" + target + L".BUN");
-    if (shipped.empty()) return true;   // a region the editor made: not supported yet
+    // A region the editor made reads the file of the one it was made from.
+    const std::vector<u8> shipped = ReadWhole(nfs::ShippedTrackFile(gameFolder, target, target + L".BUN"));
+    if (shipped.empty()) return true;
+    nfs::CustomRegion custom;
+    const bool emptied = nfs::FindCustomRegion(gameFolder, target, custom) && custom.empty;
 
     // What an earlier call added comes out first. The container it appended
     // went last (after the fog's own), so cutting at its mark takes out only it.
@@ -623,9 +655,33 @@ bool ApplyImports(std::vector<u8>& layout, const std::wstring& gameFolder, const
     size_t shippedVis = SIZE_MAX, shippedVisSize = 0;
     for (const Top& t : TopChunks(shipped.data(), shipped.size()))
         if (t.id == kVisibility) { shippedVis = t.at; shippedVisSize = t.size; break; }
-    if (shippedVis == SIZE_MAX || shippedVis + 8 > layout.size()) return true;
-    Set32(layout, shippedVis, kVisibility);   // restored (it stays in place when nothing is imported)
-    // Table: the entries of letters past Z are the imports'.
+    if (shippedVis == SIZE_MAX || shippedVisSize < 64) return true;
+    // Where it is in `layout`: the chunks behind a table that grew have moved,
+    // so it is looked for by what it holds, switched off (id 0) or not.
+    const auto visibilityAt = [&]() {
+        for (const Top& t : TopChunks(layout.data(), layout.size()))
+            if ((t.id == kVisibility || t.id == 0) && t.size == shippedVisSize &&
+                std::memcmp(layout.data() + t.at + 8, shipped.data() + shippedVis + 8, 64) == 0)
+                return t.at;
+        return SIZE_MAX;
+    };
+    if (visibilityAt() == SIZE_MAX) return true;
+    Set32(layout, visibilityAt(), kVisibility);   // restored (it stays in place when nothing is imported)
+    // Table: the entries of letters past Z are the imports' -- but for those
+    // the shipped table has itself (a map mod's cities). In an empty region
+    // those go, once something is brought in, but for the ones the editor
+    // wrote: the city is not there, and the numbers serve the maps.
+    const std::vector<u32> ownPastZ = nfs::OwnPastZ(gameFolder, target);
+    std::vector<RegionImport> imports;
+    ReadImports(ModelsOf(gameFolder), target, imports);
+    std::vector<ImportedTrack> tracks;
+    ReadTracks(ModelsOf(gameFolder), target, tracks);
+    std::vector<u32> written;
+    if (emptied) written = WrittenSections(gameFolder, target);
+    const auto ownStays = [&](u32 number) {
+        return std::binary_search(ownPastZ.begin(), ownPastZ.end(), number) &&
+               (!emptied || (imports.empty() && tracks.empty()) || std::find(written.begin(), written.end(), number) != written.end());
+    };
     const auto tableAt = [&]() {
         for (const Top& t : TopChunks(layout.data(), layout.size()))
             if (t.id == kTable) return t;
@@ -634,21 +690,76 @@ bool ApplyImports(std::vector<u8>& layout, const std::wstring& gameFolder, const
     Top table = tableAt();
     if (table.at == SIZE_MAX) return true;
     std::vector<u8> kept;
-    bool hadImported = false;
+    // The game's own past Z come from the shipped file every time: what stands
+    // under such a number in `layout` may be a map's that has gone. Every entry
+    // the shipped table has keeps its place in it -- the corrections of moved
+    // sections (<REGION>-<name>-table) are written over them by offset.
+    std::map<u32, std::vector<u8>> ownEntries;
+    if (!ownPastZ.empty()) {
+        std::vector<std::vector<u8>> entries;
+        ReadTable(shipped, entries);
+        for (auto& e : entries)
+            if (const u32 number = Get32(e.data() + 8); number / 100 >= (u32)kFirstImportLetter) ownEntries[number] = std::move(e);
+    }
     for (size_t k = 0; k + kEntry <= table.size; k += kEntry) {
         const u8* e = layout.data() + table.at + 8 + k;
-        if (Get32(e + 8) / 100 >= (u32)kFirstImportLetter) { hadImported = true; continue; }
+        const u32 number = Get32(e + 8);
+        if (number / 100 >= (u32)kFirstImportLetter) {
+            const auto own = ownEntries.find(number);
+            if (own == ownEntries.end()) continue;
+            kept.insert(kept.end(), own->second.begin(), own->second.end());
+            continue;
+        }
         kept.insert(kept.end(), e, e + kEntry);
     }
-
-    std::vector<RegionImport> imports;
-    ReadImports(ModelsOf(gameFolder), target, imports);
-    if (imports.empty()) {
+    // A new section's entry: in the place of a city's that it stands in for
+    // (an empty region's maps), at the end otherwise.
+    const auto addEntry = [&](const std::vector<u8>& entry) {
+        if (ownEntries.count(Get32(entry.data() + 8)))
+            for (size_t k = 0; k + kEntry <= kept.size(); k += kEntry)
+                if (Get32(kept.data() + k + 8) == Get32(entry.data() + 8)) {
+                    std::memcpy(kept.data() + k, entry.data(), kEntry);
+                    return;
+                }
+        kept.insert(kept.end(), entry.begin(), entry.end());
+    };
+    {
+        std::vector<Top> was;
+        for (const Top& t : TopChunks(shipped.data(), shipped.size())) if (t.id == 0x00034112) was.push_back(t);
+        size_t next = 0;
+        for (const Top& t : TopChunks(layout.data(), layout.size()))
+            if (t.id == 0x00034112 && next < was.size()) {
+                if (was[next].size == t.size) std::memcpy(layout.data() + t.at + 8, shipped.data() + was[next].at + 8, t.size);
+                ++next;
+            }
+    }
+    const bool hadImported = kept.size() != table.size / kEntry * kEntry ||
+                             std::memcmp(kept.data(), layout.data() + table.at + 8, kept.size()) != 0;
+    if (imports.empty() && tracks.empty()) {
         if (hadImported) {
             std::vector<u8> chunk;
             Put32(chunk, kTable);
             Put32(chunk, (u32)kept.size());
             chunk.insert(chunk.end(), kept.begin(), kept.end());
+            // With the game's own padding behind it when the table is the
+            // game's own again: the file is then as it was before anything
+            // was brought in, and not only as good.
+            size_t next = table.at + 8 + table.size;
+            if (next + 8 <= layout.size() && Get32(layout.data() + next) == 0) next += 8 + Get32(layout.data() + next + 4);
+            for (const Top& t : TopChunks(shipped.data(), shipped.size())) {
+                if (t.id != kTable) continue;
+                const size_t end = t.at + 8 + t.size;
+                if (t.size != kept.size() || std::memcmp(shipped.data() + t.at + 8, kept.data(), kept.size()) != 0 ||
+                    end + 8 > shipped.size())
+                    break;
+                // A mod's file may have none: the next chunk follows at once.
+                const size_t padEnd = Get32(shipped.data() + end) != 0 ? end : std::min(shipped.size(), end + 8 + (size_t)Get32(shipped.data() + end + 4));
+                if ((next - table.at) % kShiftUnit != (padEnd - t.at) % kShiftUnit) break;   // later chunks would lose their alignment
+                chunk.insert(chunk.end(), shipped.begin() + (std::ptrdiff_t)end, shipped.begin() + (std::ptrdiff_t)padEnd);
+                layout.erase(layout.begin() + (std::ptrdiff_t)table.at, layout.begin() + (std::ptrdiff_t)next);
+                layout.insert(layout.begin() + (std::ptrdiff_t)table.at, chunk.begin(), chunk.end());
+                return true;
+            }
             SpliceRealigned(layout, table.at, table.at + 8 + table.size, chunk);
         }
         return true;
@@ -665,8 +776,11 @@ bool ApplyImports(std::vector<u8>& layout, const std::wstring& gameFolder, const
     };
 
     // The shipped visibility, with the zone-list spans (ui/ZoneTools) folded in.
+    // An empty region's: with the city taken out of its lists already
+    // (ApplyEmptyRegionLists, just before).
     std::vector<u8> container(shipped.begin() + (std::ptrdiff_t)shippedVis + 8,
                               shipped.begin() + (std::ptrdiff_t)(shippedVis + 8 + shippedVisSize));
+    if (emptied) std::memcpy(container.data(), layout.data() + visibilityAt() + 8, container.size());
     {
         std::vector<SpanOverlay> layoutSpans;
         ReadSpanOverlays(ModelsOf(gameFolder), target, layoutSpans);
@@ -686,6 +800,21 @@ bool ApplyImports(std::vector<u8>& layout, const std::wstring& gameFolder, const
         for (u32 i = 0; i < count && 8 + (size_t)i * 2 + 2 <= vis.header.size(); ++i)
             drivable.push_back(Get16(vis.header.data() + 8 + i * 2));
     }
+    // The zones of what an empty region leaves out go with it.
+    {
+        const u32 base = vis.header.size() >= 4 ? Get32(vis.header.data()) : 20;
+        const auto gone = [&](u32 zone) { return zone >= (u32)kFirstImportLetter * 100 && !ownStays(zone + base) && !ownStays(zone); };
+        const auto goneRecord = [&](const Record& r) { return r.body.size() >= 2 && gone(Get16(r.body.data())); };
+        vis.outlines.erase(std::remove_if(vis.outlines.begin(), vis.outlines.end(), goneRecord), vis.outlines.end());
+        vis.lists.erase(std::remove_if(vis.lists.begin(), vis.lists.end(), goneRecord), vis.lists.end());
+        drivable.erase(std::remove_if(drivable.begin(), drivable.end(), [&](u16 zone) { return gone(zone); }), drivable.end());
+    }
+    // So do its loading groups (0x34155: zones that load each other's lists
+    // and more sections): they name the city's sections, and in a map mod's
+    // file zones whose numbers a map may now have. L4RB ships none.
+    if (emptied)
+        for (auto& [id, data] : vis.others) if (id == 0x00034155) data.clear();
+    const size_t cityOutlines = vis.outlines.size();         // the imports' come behind them
 
     size_t newSections = 0, newZones = 0;
     for (const RegionImport& import : imports) {
@@ -720,7 +849,7 @@ bool ApplyImports(std::vector<u8>& layout, const std::wstring& gameFolder, const
                 SetF(entry, 0x24, p.x);
                 SetF(entry, 0x28, p.y);
             }
-            kept.insert(kept.end(), entry.begin(), entry.end());
+            addEntry(entry);
             ++newSections;
         }
         // Visibility.
@@ -777,6 +906,140 @@ bool ApplyImports(std::vector<u8>& layout, const std::wstring& gameFolder, const
         }
     }
 
+    // In an empty region a map may lie where the city was. The game takes the
+    // first zone that holds the car, so the city's zones under a map are drawn
+    // together to a point where they stand: they stay in the file under their
+    // number, and hold nothing.
+    if (emptied && !tracks.empty()) {
+        using namespace Clipper2Lib;
+        const auto point = [](float x, float y) { return Point64((int64_t)std::llround((double)x * 100.0), (int64_t)std::llround((double)y * 100.0)); };
+        const auto upright = [](Path64& p) { if (Area(p) < 0) std::reverse(p.begin(), p.end()); };
+        Paths64 ground;
+        for (const ImportedTrack& track : tracks)
+            for (const TrackZone& zone : track.zones) {
+                Path64 path;
+                for (const Vec2& p : zone.ring) path.push_back(point(p.x, p.y));
+                upright(path);
+                ground.push_back(std::move(path));
+            }
+        const auto shared = [&](const Path64& path) {
+            Clipper64 clipper;
+            Paths64 both;
+            clipper.AddSubject({ path });
+            clipper.AddClip(ground);
+            clipper.Execute(ClipType::Intersection, FillRule::NonZero, both);
+            double area = 0;
+            for (const Path64& p : both) area += Area(p);
+            return std::fabs(area);
+        };
+        size_t closed = 0;
+        for (size_t at = 0; at < cityOutlines; ++at) {
+            Record& o = vis.outlines[at];
+            if (o.body.size() < 28) continue;
+            const u16 points = Get16(o.body.data() + 2);
+            if (points < 3 || 28 + (size_t)points * 8 > o.body.size()) continue;
+            Path64 path;
+            for (u16 k = 0; k < points; ++k) path.push_back(point(GetF(o.body.data() + 28 + (size_t)k * 8), GetF(o.body.data() + 32 + (size_t)k * 8)));
+            upright(path);
+            // Ten square metres: more than two zones laid edge to edge share by rounding.
+            if (shared(path) < 10.0 * 100.0 * 100.0) continue;
+            const float x = GetF(o.body.data() + 20), y = GetF(o.body.data() + 24);
+            const auto drawn = [&](size_t at, float middle) { SetF(o.body, at, middle + (GetF(o.body.data() + at) - middle) * 1e-4f); };
+            for (size_t at : { (size_t)4, (size_t)12 }) { drawn(at, x); drawn(at + 4, y); }
+            for (u16 k = 0; k < points; ++k) { drawn(28 + (size_t)k * 8, x); drawn(32 + (size_t)k * 8, y); }
+            ++closed;
+        }
+        // The lines past which the city's streaming does not look ahead: in
+        // the container, or a chunk of the file's own.
+        for (const Top& t : TopChunks(layout.data(), layout.size()))
+            if (t.id == 0x00034112)
+                for (size_t k = 0; k + 16 <= t.size; k += 16) std::memcpy(layout.data() + t.at + 8 + k + 8, layout.data() + t.at + 8 + k, 8);
+        for (auto& [id, data] : vis.others)
+            if (id == 0x00034112)
+                for (size_t k = 0; k + 16 <= data.size(); k += 16) std::memcpy(data.data() + k + 8, data.data() + k, 8);
+        LOG_INFO("import: %zu of %S's city zones lie under a map and were closed", closed, target.c_str());
+    }
+
+    // Assetto Corsa tracks (io/TrackImport): their sections, modelled on an
+    // entry of the game's own, and their zones as they were cut.
+    if (!tracks.empty()) {
+        std::vector<u8> model;
+        for (size_t k = 0; k + kEntry <= kept.size() && model.empty(); k += kEntry) {
+            const u32 number = Get32(kept.data() + k + 8), letter = number / 100, digits = number % 100;
+            if (letter >= 1 && letter <= 20 && digits >= 20 && digits < 40)
+                model.assign(kept.begin() + (std::ptrdiff_t)k, kept.begin() + (std::ptrdiff_t)(k + kEntry));
+        }
+        if (model.empty()) { error = L"The region's section table has no section to model new ones on."; return false; }
+        for (const ImportedTrack& track : tracks) {
+            for (const TrackPiece& piece : track.pieces) {
+                const SpanOverlayInfo* span = spanOf(piece.number);
+                if (!span) continue;
+                std::vector<u8> entry = model;
+                std::memset(entry.data(), 0, 8);
+                const std::string name = SectionName(piece.number);
+                std::memcpy(entry.data(), name.data(), std::min<size_t>(name.size(), 4));
+                Set32(entry, 0x08, piece.number);
+                Set32(entry, 0x14, (u32)span->fileOffset);
+                Set32(entry, 0x18, span->byteCount);
+                const std::vector<u8> file = ReadWhole(span->path);
+                u32 geometry = span->byteCount;
+                if (file.size() >= sizeof(SpanOverlayHeader) + span->byteCount)
+                    geometry = SectionGeometrySize(std::vector<u8>(file.begin() + sizeof(SpanOverlayHeader), file.end()));
+                Set32(entry, 0x1C, geometry);
+                Set32(entry, 0x20, piece.order);
+                SetF(entry, 0x24, piece.x);
+                SetF(entry, 0x28, piece.y);
+                SetF(entry, 0x2C, piece.radius);
+                // Its own mark, not the model's: nothing is known to compare
+                // them, and two alike could only confuse what does.
+                Set32(entry, 0x30, Get32(model.data() + 0x30) ^ (piece.number * 2654435761u));
+                addEntry(entry);
+                ++newSections;
+            }
+            for (const TrackZone& zone : track.zones) {
+                if (zone.ring.size() < 3 || zone.list.empty()) continue;
+                drivable.push_back((u16)zone.id);
+                Record o;
+                o.body.resize(28 + zone.ring.size() * 8, 0);
+                Set16(o.body, 0, (u16)zone.id);
+                Set16(o.body, 2, (u16)zone.ring.size());
+                Vec2 lo{ 1e30f, 1e30f }, hi{ -1e30f, -1e30f };
+                for (size_t k = 0; k < zone.ring.size(); ++k) {
+                    SetF(o.body, 28 + k * 8, zone.ring[k].x);
+                    SetF(o.body, 32 + k * 8, zone.ring[k].y);
+                    lo = { std::min(lo.x, zone.ring[k].x), std::min(lo.y, zone.ring[k].y) };
+                    hi = { std::max(hi.x, zone.ring[k].x), std::max(hi.y, zone.ring[k].y) };
+                }
+                SetF(o.body, 4, lo.x); SetF(o.body, 8, lo.y); SetF(o.body, 12, hi.x); SetF(o.body, 16, hi.y);
+                SetF(o.body, 20, (lo.x + hi.x) * 0.5f); SetF(o.body, 24, (lo.y + hi.y) * 0.5f);
+                vis.outlines.push_back(std::move(o));
+                ++newZones;
+                Record l;
+                l.body.resize(12 + zone.list.size() * 2, 0);
+                Set16(l.body, 0, (u16)zone.id);
+                Set32(l.body, 8, (u32)zone.list.size());
+                for (size_t k = 0; k < zone.list.size(); ++k) Set16(l.body, 12 + k * 2, (u16)zone.list[k]);
+                vis.lists.push_back(std::move(l));
+            }
+            // The city's zones beside it load its nearest pieces.
+            for (const auto& [id, numbers] : track.beside)
+                for (Record& l : vis.lists) {
+                    if (l.body.size() < 12 || Get16(l.body.data()) != id) continue;
+                    u32 count = std::min<u32>(Get32(l.body.data() + 8), (u32)((l.body.size() - 12) / 2));
+                    for (u32 number : numbers) {
+                        bool there = false;
+                        for (u32 k = 0; k < count; ++k) there |= Get16(l.body.data() + 12 + k * 2) == number;
+                        if (there) continue;
+                        if (l.body.size() < 12 + ((size_t)count + 1) * 2) l.body.resize(12 + ((size_t)count + 1) * 2, 0);
+                        Set16(l.body, 12 + (size_t)count * 2, (u16)number);
+                        ++count;
+                    }
+                    Set32(l.body, 8, count);
+                    break;
+                }
+        }
+    }
+
     // The table, grown in place.
     {
         std::vector<u8> chunk;
@@ -789,6 +1052,32 @@ bool ApplyImports(std::vector<u8>& layout, const std::wstring& gameFolder, const
 
     // The visibility container, rebuilt: lists at one stride for all (the
     // loader reads it from the first record's +0x0A, 0xA4 = 72 when absent).
+    // A map that was taken out may still be named by the lists of one beside
+    // it: only sections the table has are written.
+    {
+        std::vector<u32> there;
+        for (size_t k = 0; k + kEntry <= kept.size(); k += kEntry)
+            if (const u32 n = Get32(kept.data() + k + 8); n >= (u32)kFirstImportLetter * 100) there.push_back(n);
+        std::sort(there.begin(), there.end());
+        // In an empty region a map's list also names the city's zones beside
+        // it: only those with something of the region's own in them.
+        std::vector<u32> own;
+        if (emptied) own = WrittenSections(gameFolder, target);
+        for (Record& l : vis.lists) {
+            const u32 count = std::min<u32>(Get32(l.body.data() + 8), (u32)((l.body.size() - 12) / 2));
+            u32 held = 0;
+            for (u32 k = 0; k < count; ++k) {
+                const u16 n = Get16(l.body.data() + 12 + k * 2);
+                if (n >= kFirstImportLetter * 100 && !std::binary_search(there.begin(), there.end(), (u32)n)) continue;
+                if (emptied && n < 2400 && std::find(own.begin(), own.end(), (u32)n) == own.end()) continue;
+                Set16(l.body, 12 + (size_t)held++ * 2, n);
+            }
+            if (held != count) {
+                std::memset(l.body.data() + 12 + (size_t)held * 2, 0, (size_t)(count - held) * 2);
+                Set32(l.body, 8, held);
+            }
+        }
+    }
     size_t longest = 0;
     for (const Record& l : vis.lists) longest = std::max<size_t>(longest, Get32(l.body.data() + 8));
     const size_t stride = longest <= 72 ? 0xA4 : ((0x14 + longest * 2 + 3) / 4 * 4);
@@ -825,7 +1114,7 @@ bool ApplyImports(std::vector<u8>& layout, const std::wstring& gameFolder, const
     child(kLists, lists);
     for (const auto& [id, data] : vis.others) child(id, data);
 
-    Set32(layout, shippedVis, 0);   // the shipped container: padding of its size
+    Set32(layout, visibilityAt(), 0);   // the shipped container: padding of its size
     std::vector<u8> pad(8 + 16, 0);
     std::memcpy(pad.data() + 8, kImportMark, 8);
     const size_t start = layout.size() + pad.size();

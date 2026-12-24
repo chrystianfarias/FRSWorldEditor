@@ -2,6 +2,7 @@
 
 #include "core/Types.h"
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -117,6 +118,11 @@ public:
     // Clears node slots past the end of the signpost table (the shipped L4RA
     // file has 232): appended signposts would otherwise start answering them.
     size_t DropDanglingSlots();
+    // Leaves out every route `keep` says no to, and the signposts that leave
+    // them (those leaving a kept route stay, even into a route that is gone,
+    // as in the shipped race files); node slots are renumbered. The
+    // intersections stay as they are. Returns how many routes went.
+    size_t KeepRoutes(const std::function<bool(u16)>& keep);
     // Appends a signpost and hooks it into the source node's first free slot.
     bool AddSignpost(u16 srcRoute, u16 srcNode, u16 dstRoute, u16 dstNode, bool backward, bool flip, int a,
                      int b, std::wstring& error);

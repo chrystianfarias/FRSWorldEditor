@@ -112,6 +112,10 @@ std::wstring Widen(const std::string& s) { return std::wstring(s.begin(), s.end(
 
 } // namespace
 
+// Letters the streamer takes for positioned sections: A..T, and with the
+// loader's patch (loader/src/Limits.cpp) the ones past Z.
+static bool Positioned(int letter) { return (letter >= 1 && letter <= 20) || (letter >= 27 && letter <= 63); }
+
 std::string StreamSectionName(int number)
 {
     if (number <= 0) return "--";
@@ -123,7 +127,7 @@ std::string StreamSectionName(int number)
 int DropScore(int number, int base, bool loaded)
 {
     const int letter = number / 100, n = number % 100;
-    if (letter >= 1 && letter <= 20) {
+    if (Positioned(letter)) {
         if (n >= 2 * base) return loaded ? 999 : 1000;
         if (n >= 1 && n < base) return 10;
         return -1;   // geometry sections base..2base-1 are never dropped
@@ -244,9 +248,16 @@ void GameStreamingModel::ReadLayout(const std::vector<uint8_t>& b)
 std::vector<uint8_t> GameStreamingModel::EditedLayout(const nfs::World& world)
 {
     const ByteSpan shipped = world.LayoutBytes();
-    std::vector<uint8_t> layout(shipped.begin(), shipped.end());
+    // With regions or tracks brought in, the file the game is served: their
+    // sections and zones are only there.
+    std::vector<uint8_t> layout = world.ServedLayout();
+    const bool served = !layout.empty();
+    if (!served) layout.assign(shipped.begin(), shipped.end());
     for (const SpanOverlay& span : world.Spans()) {
         if (!span.layoutFile || span.bytes.empty()) continue;
+        // Its visibility container was moved to its end with the edited lists
+        // in it; what stood there is padding. The table is where it was.
+        if (served && span.bytes.size() > 12) continue;
         const size_t end = (size_t)span.fileOffset + span.bytes.size();
         if (end > layout.size()) layout.resize(end, 0);
         std::copy(span.bytes.begin(), span.bytes.end(), layout.begin() + (std::ptrdiff_t)span.fileOffset);
@@ -305,7 +316,7 @@ const std::vector<int16_t>* GameStreamingModel::ListOf(int zone) const
 bool GameStreamingModel::IsDrivableZone(int number) const
 {
     const int letter = number / 100, n = number % 100;
-    return letter >= 1 && letter <= 20 && n >= 1 && n < base_;
+    return Positioned(letter) && n >= 1 && n < base_;
 }
 
 std::unique_ptr<TopologyManagerU2> GameStreamingModel::NewFinder() const
@@ -486,13 +497,10 @@ std::vector<int16_t> GameStreamingModel::DrawSet(int drawingZone, const std::vec
 
 int GameStreamingModel::Slot(int number) const
 {
-    // sub_5D3C10, as TopologyManagerU2::Slot.
+    // As TopologyManagerU2::Slot: the loader's rule, one slot a number.
     if (number == 0) return 0;
-    int n = number;
-    const int rem = n % 100;
-    if (rem >= base_ && rem < 2 * base_) n = (int16_t)(n - base_);
-    const int letter = (int8_t)(uint8_t)(n / 100 + 0x40);
-    return (n % 100) + (letter - 0x41) * 20;
+    const int rem = number % 100;
+    return rem >= base_ && rem < 2 * base_ ? number - base_ : number;
 }
 
 CollisionPackStatus GameStreamingModel::CollisionPackFor(int zone, const std::vector<int16_t>& loaded) const
@@ -510,7 +518,7 @@ CollisionPackStatus GameStreamingModel::CollisionPackFor(int zone, const std::ve
         const int letter = s->Number / 100, n = s->Number % 100;
         if (letter == kLetterY || s->Number == kX0 || s->Number == kZ0) return 0;
         if (letter == kLetterX) return 1;
-        if (letter >= 1 && letter <= 20 && n >= base_ && n < 2 * base_) return 3;
+        if (Positioned(letter) && n >= base_ && n < 2 * base_) return 3;
         return 2;
     };
     std::stable_sort(order.begin(), order.end(), [&](const StreamSection* a, const StreamSection* b) {
@@ -521,7 +529,7 @@ CollisionPackStatus GameStreamingModel::CollisionPackFor(int zone, const std::ve
         for (int16_t h : s->PackHeaders) {
             const CollisionPackRef ref{ s->Number, h, Slot(h) };
             const int letter = h / 100, n = h % 100;
-            const bool folds = letter >= 1 && letter <= 20 && n >= 1 && n < 2 * base_;
+            const bool folds = Positioned(letter) && n >= 1 && n < 2 * base_;
             if (!folds) r.Aliases.push_back(ref);
             if (ref.Slot == r.Slot) r.Providers.push_back(ref);
         }
@@ -781,7 +789,7 @@ void RunGameStreamingSelfTest(nfs::World& world, const std::wstring& gameFolder)
         packs += (int)s.PackHeaders.size();
         for (int16_t h : s.PackHeaders) {
             const int n = h % 100, letter = h / 100;
-            if (!(letter >= 1 && letter <= 20 && n >= 1 && n < 2 * edited->Base())) ++aliasPacks;
+            if (!(Positioned(letter) && n >= 1 && n < 2 * edited->Base())) ++aliasPacks;
         }
     }
     for (int zone : edited->DrivableZones()) {

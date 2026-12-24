@@ -123,6 +123,9 @@ private:
         int zone = -1, vertex = -1; // picked again after the undo
     };
     std::vector<UndoStep> undo_;
+    void Reopen();
+    const nfs::Preculler& Shipped(nfs::Preculler& own) const;
+    void RememberFile(const std::wstring& path);
     void RememberSpan(const std::wstring& key);   // before writing <key>.frssection
     u64 groupStamp_ = 0;   // several writes taken back by one Ctrl+Z
 };

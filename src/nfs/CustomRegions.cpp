@@ -2,7 +2,10 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -56,6 +59,36 @@ bool ReadOne(const std::wstring& path, CustomRegion& out) {
 }
 
 } // namespace
+
+namespace {
+std::wstring SpawnFile(const std::wstring& gameFolder, const std::wstring& region) {
+    return gameFolder + L"\\models\\spawn-" + Upper(region) + L".txt";
+}
+} // namespace
+
+bool ReadSpawn(const std::wstring& gameFolder, const std::wstring& region, SpawnPoint& out) {
+    if (gameFolder.empty() || region.empty()) return false;
+    std::ifstream in(SpawnFile(gameFolder, region));
+    std::string key;
+    SpawnPoint s;
+    if (!(in >> key) || key != "spawn" || !(in >> s.x >> s.y >> s.z >> s.heading)) return false;
+    out = s;
+    return true;
+}
+
+bool WriteSpawn(const std::wstring& gameFolder, const std::wstring& region, const SpawnPoint& spawn) {
+    ::CreateDirectoryW((gameFolder + L"\\models").c_str(), nullptr);
+    std::ofstream out(SpawnFile(gameFolder, region), std::ios::trunc);
+    if (!out) return false;
+    char line[128];
+    std::snprintf(line, sizeof line, "spawn %.3f %.3f %.3f %.2f\n", spawn.x, spawn.y, spawn.z, spawn.heading);
+    out << line;
+    return (bool)out;
+}
+
+bool ClearSpawn(const std::wstring& gameFolder, const std::wstring& region) {
+    return ::DeleteFileW(SpawnFile(gameFolder, region).c_str()) != FALSE;
+}
 
 std::wstring CustomRegionFolder(const std::wstring& gameFolder) { return gameFolder + L"\\models\\regions"; }
 
@@ -127,6 +160,34 @@ std::wstring ShippedTrackFile(const std::wstring& gameFolder, const std::wstring
         }
     }
     return gameFolder + L"\\TRACKS\\" + path;
+}
+
+std::vector<u32> OwnPastZ(const std::wstring& gameFolder, const std::wstring& region) {
+    std::vector<u32> out;
+    std::ifstream in(ShippedTrackFile(gameFolder, region, region + L".BUN"), std::ios::binary);
+    u32 head[2];
+    while (in.read((char*)head, 8)) {
+        if (head[0] != 0x00034110) { in.seekg(head[1], std::ios::cur); continue; }
+        std::vector<char> table(head[1]);
+        if (!in.read(table.data(), (std::streamsize)table.size())) break;
+        for (size_t at = 0; at + 80 <= table.size(); at += 80) {
+            u32 number;
+            std::memcpy(&number, table.data() + at + 8, 4);
+            if (number >= 2700) out.push_back(number);
+        }
+        break;
+    }
+    if (out.empty()) return out;
+    std::sort(out.begin(), out.end());
+    std::ifstream maps(gameFolder + L"\\models\\kn5maps-" + region + L".txt");
+    std::string line;
+    while (std::getline(maps, line)) {
+        if (line.rfind("section ", 0) != 0) continue;
+        const u32 number = (u32)std::strtoul(line.c_str() + 8, nullptr, 10);
+        const auto at = std::lower_bound(out.begin(), out.end(), number);
+        if (at != out.end() && *at == number) out.erase(at);
+    }
+    return out;
 }
 
 } // namespace nfs

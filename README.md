@@ -115,6 +115,11 @@ is not in the release package yet. World support was contributed by
   routes and collision; Ctrl+Z takes a bake back.
 - **Terrain.** New terrain patches, sculpting of the game's own ground, and
   ground fitted under new roads.
+- **Assetto Corsa maps.** World > Add Assetto Corsa Maps, or drop `.kn5` files
+  on the window: the map is split into sections with its own zones, textures
+  and collision, and can be taken out again. Not yet tried in the game.
+- **Start point.** Start > Put the Start Point Down (Ctrl+Shift+F) sets where
+  Launch Game and Fast Test begin, facing the way you choose.
 - **Visibility zones.** See the zones the game streams the city by, edit
   their outlines and section lists in place, and load new pieces into the
   zones around them.
@@ -162,6 +167,8 @@ another executable the plugins leave the game alone.
 | Ctrl+Shift+K | Make collision for the selected objects |
 | Tab | Edit the selected object's mesh; Tab again writes it (1/2/3 vertices/edges/faces, Ctrl+A all) |
 | Ctrl+Z | Undo (collision, and objects placed, moved or deleted) |
+| Ctrl+A / Ctrl+X / Ctrl+D | Select every object, cut, duplicate in place |
+| Ctrl+Shift+F | Put the start point down |
 | Ctrl+N | Place an object |
 | Ctrl+E / Ctrl+I | Export selection / import edited OBJ |
 | Ctrl+Shift+E | Edit the selection in Blender |

@@ -59,8 +59,10 @@ struct ReplacementMesh {
 // Rebuilds one whole texture pack chunk (0xB3300000, header included) with
 // `textures` added, for a chunk that will land at `fileOffset`. The pack keeps
 // its shape; only the four texture tables change.
+//
+// With `onlyAdded` the pack ends up holding `textures` and none of its own.
 bool RebuildTexturePackChunk(ByteSpan pack, u64 fileOffset, const std::vector<NewTexture>& textures,
-                             std::vector<u8>& out, std::wstring& error);
+                             std::vector<u8>& out, std::wstring& error, bool onlyAdded = false);
 
 // The table's second size field for a finished section: its size less the
 // payload of every texture data block in it. See RebuiltSection::geometrySize.

@@ -635,13 +635,10 @@ bool BuildReplacement(const nfs::World& world, const std::wstring& objPath, cons
 // from that compounds: import twice and the texture list grows twice, keeping
 // hashes from a folder that is no longer there. The section is rebuilt from the
 // original bytes, so the object it is rebuilt around has to come from them too.
-bool OriginalObject(const ByteSpan& stream, const nfs::Section& section, u32 hash,
+bool OriginalObject(const nfs::World& world, const nfs::Section& section, u32 hash,
                     nfs::SolidObject& out) {
-    if (section.originalStreamOffset + section.originalStreamSize > stream.size)
-        return false;
-
-    const ByteSpan bytes =
-        stream.sub((size_t)section.originalStreamOffset, section.originalStreamSize);
+    const ByteSpan bytes = world.ShippedSection(section);
+    if (bytes.empty()) return false;
 
     nfs::ChunkReader top(bytes, section.originalStreamOffset);
     nfs::Chunk chunk;
@@ -666,10 +663,9 @@ bool OriginalObject(const ByteSpan& stream, const nfs::Section& section, u32 has
 
 // Whether the section shipped with a texture pack of its own.
 bool HasOwnTexturePack(const nfs::World& world, const nfs::Section& section) {
-    const ByteSpan stream = world.StreamBytes();
-    if (section.originalStreamOffset + (u64)section.originalStreamSize > stream.size) return false;
-    nfs::ChunkReader top(stream.sub(section.originalStreamOffset, section.originalStreamSize),
-                         section.originalStreamOffset);
+    const ByteSpan bytes = world.ShippedSection(section);
+    if (bytes.empty()) return false;
+    nfs::ChunkReader top(bytes, section.originalStreamOffset);
     nfs::Chunk chunk;
     while (top.Next(chunk))
         if (chunk.id == nfs::kChunkTexturePack) return true;
@@ -789,12 +785,11 @@ bool BuildAddedModel(const nfs::World& world, const std::wstring& objPath, const
                      const Vec3& origin, const nfs::Section& section, const Mat4& placement,
                      bool pickName, std::string& name, u32& hash, ImportPlan& plan,
                      std::vector<SectionEdit>& edits, std::wstring& why) {
-    const ByteSpan stream = world.StreamBytes();
-    if (section.originalStreamOffset + (u64)section.originalStreamSize > stream.size) {
+    const ByteSpan bytes = world.ShippedSection(section);
+    if (bytes.empty()) {
         why = L"the section is not in the stream file";
         return false;
     }
-    const ByteSpan bytes = stream.sub(section.originalStreamOffset, section.originalStreamSize);
 
     // Props first: a road or a backdrop piece may carry flags a free-standing
     // object should not inherit.
@@ -844,8 +839,9 @@ bool BuildAddedModel(const nfs::World& world, const std::wstring& objPath, const
         if (!HasOwnTexturePack(world, section)) forLibrary.swap(textures);
 
         RebuiltSection rebuilt;
-        if (!RebuildSection(stream.data, stream.size, section.originalStreamOffset,
-                            section.originalStreamSize, 0xFFFFFFFFu, model.hash, replacement,
+        // On its own bytes, from zero: a section starts on a 2 KiB boundary,
+        // so only its alignment inside itself matters.
+        if (!RebuildSection(bytes.data, bytes.size, 0, (u32)bytes.size, 0xFFFFFFFFu, model.hash, replacement,
                             textures, rebuilt, error)) {
             why = error;
             continue;
@@ -1123,7 +1119,7 @@ bool RebuildForNewMesh(const nfs::World& world, const std::wstring& objPath,
     // From the file, not from the world the editor is showing -- see
     // OriginalObject above.
     nfs::SolidObject pristine;
-    if (!OriginalObject(world.StreamBytes(), *section, model.hash, pristine)) {
+    if (!OriginalObject(world, *section, model.hash, pristine)) {
         // Not in the section as it shipped: a model the editor made, or copied
         // in from elsewhere. It is built again the way it was made -- as a
         // model added to the section, under its own name and hash.
@@ -1134,7 +1130,7 @@ bool RebuildForNewMesh(const nfs::World& world, const std::wstring& objPath,
         std::vector<const nfs::Section*> holders;
         for (const auto& loaded : world.Loaded())
             if (loaded->info && !world.IsLibrary(*loaded) && loaded->HoldsModel(model.hash) &&
-                !OriginalObject(world.StreamBytes(), *loaded->info, model.hash, pristine))
+                !OriginalObject(world, *loaded->info, model.hash, pristine))
                 holders.push_back(loaded->info);
         if (std::find(holders.begin(), holders.end(), section) == holders.end())
             holders.push_back(section);
@@ -1160,6 +1156,26 @@ bool RebuildForNewMesh(const nfs::World& world, const std::wstring& objPath,
 
     // --- rebuild -------------------------------------------------------------
     const ByteSpan stream = world.StreamBytes();
+    const ByteSpan own = world.ShippedSection(*section);
+
+    if (world.Brought(section->number)) {
+        // One the editor brought in: nothing of it is in the stream file. The
+        // span is only taken apart into edits, which are merged with the ones
+        // in force and given a place then (PlanImport).
+        RebuiltSection whole;
+        if (own.empty() || !RebuildSection(own.data, own.size, 0, (u32)own.size, 0xFFFFFFFFu, model.hash, replacement,
+                                           newTextures, whole, error)) {
+            why = error;
+            return false;
+        }
+        ImportPlan::Span span;
+        span.name = model.name + " (section " + section->name + ")";
+        span.section = section->name;
+        span.fileOffset = section->originalStreamOffset;
+        span.bytes = std::move(whole.bytes);
+        plan.spans.push_back(std::move(span));
+        return true;
+    }
 
     RebuiltSection rebuilt;
     if (!RebuildSection(stream.data, stream.size, section->originalStreamOffset,
@@ -1655,6 +1671,10 @@ bool PlanImport(const nfs::World& world, const std::wstring& objPath, ImportPlan
     }
     // The raw rebuilds of merged sections, and their table fixes, give way.
     plan.spans.erase(std::remove_if(plan.spans.begin(), plan.spans.end(), [&](const ImportPlan::Span& s) {
+                         // One the editor brought in is only ever written merged.
+                         if (const nfs::Section* at = s.section.empty() ? nullptr : world.Table().FindByName(s.section);
+                             at && world.Brought(at->number))
+                             return true;
                          if (!s.section.empty())
                              return std::find(merged.begin(), merged.end(), s.section) != merged.end();
                          for (const std::string& name : merged)

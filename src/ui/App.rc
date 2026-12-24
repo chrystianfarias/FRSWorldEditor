@@ -101,8 +101,13 @@ BEGIN
             MENUITEM "Snap to &Ground\tCtrl+G",   ID_OBJECT_SNAP
             MENUITEM "P&roperties...\tF2",        ID_OBJECT_PROPERTIES
             MENUITEM SEPARATOR
+            MENUITEM "Select &All\tCtrl+A",       ID_OBJECT_SELECT_ALL
+            MENUITEM "Select &None\tEsc",         ID_OBJECT_DESELECT
+            MENUITEM SEPARATOR
+            MENUITEM "Cu&t\tCtrl+X",              ID_OBJECT_CUT
             MENUITEM "&Copy\tCtrl+C",             ID_OBJECT_COPY
             MENUITEM "&Paste at View Centre\tCtrl+V", ID_OBJECT_PASTE
+            MENUITEM "D&uplicate in Place\tCtrl+D", ID_OBJECT_DUPLICATE
             MENUITEM SEPARATOR
             MENUITEM "&Delete / Remove from World\tDel", ID_OBJECT_DELETE
             MENUITEM SEPARATOR
@@ -275,6 +280,12 @@ BEGIN
     "N",        ID_OBJECT_PLACE,     VIRTKEY, CONTROL
     "C",        ID_OBJECT_COPY,      VIRTKEY, CONTROL
     "V",        ID_OBJECT_PASTE,     VIRTKEY, CONTROL
+    "A",        ID_OBJECT_SELECT_ALL, VIRTKEY, CONTROL
+    "X",        ID_OBJECT_CUT,       VIRTKEY, CONTROL
+    "D",        ID_OBJECT_DUPLICATE, VIRTKEY, CONTROL
+    VK_INSERT,  ID_OBJECT_COPY,      VIRTKEY, CONTROL
+    VK_INSERT,  ID_OBJECT_PASTE,     VIRTKEY, SHIFT
+    VK_DELETE,  ID_OBJECT_CUT,       VIRTKEY, SHIFT
     "G",        ID_OBJECT_SNAP,      VIRTKEY, CONTROL
     "S",        ID_OBJECT_SAVE,      VIRTKEY, CONTROL, SHIFT
     "E",        ID_OBJECT_BLENDER,   VIRTKEY, CONTROL, SHIFT

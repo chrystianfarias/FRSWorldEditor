@@ -200,13 +200,17 @@ bool World::Open(const std::wstring& tracksDirectory, const std::wstring& region
                  overlayFolder_.c_str(), loaded, spans);
     }
 
-    // Whole regions brought into this one (io/RegionImport.h) live only in the
+    // Whole regions and tracks brought into this one (io/RegionImport.h,
+    // io/TrackImport.h) live only in the
     // region file the game is served: its table carries their entries and its
     // visibility their zones, beside everything the shipped file has at the
     // same offsets.
-    std::vector<u8> served;
+    std::vector<u8>& served = served_;
+    served.clear();
+    importBases_.clear();
     if (!overlayFolder_.empty() &&
-        ::GetFileAttributesW((overlayFolder_ + L"\\imports-" + region + L".txt").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        (::GetFileAttributesW((overlayFolder_ + L"\\imports-" + region + L".txt").c_str()) != INVALID_FILE_ATTRIBUTES ||
+         ::GetFileAttributesW((overlayFolder_ + L"\\kn5maps-" + region + L".txt").c_str()) != INVALID_FILE_ATTRIBUTES)) {
         FileMap copy;
         if (copy.Open(overlayFolder_ + L"\\files\\TRACKS\\" + region + L".BUN")) {
             const ByteSpan bytes = copy.Span();
@@ -219,7 +223,9 @@ bool World::Open(const std::wstring& tracksDirectory, const std::wstring& region
         return false;
     }
     if (!served.empty()) preculler_.Parse(ByteSpan{ served.data(), served.size() });
-
+    ownPastZ_ = OwnPastZ(gameFolder, region);
+    if (!ownPastZ_.empty())
+        LOG_INFO("region %S: the game's own table has %zu sections past Z (a map mod): theirs, not maps brought in", region.c_str(), ownPastZ_.size());
     // The table corrections come after it is parsed, so a section that moved is
     // looked for where its bytes now are.
     bool layoutEdited = false;
@@ -765,10 +771,7 @@ const LoadedSection* World::LoadSection(const Section& section) {
     std::vector<size_t> shippedInstances;
     const bool fromSpan = !nfsw && !buffer.empty() && (buffer.data < stream_.Span().data ||
                                     buffer.data >= stream_.Span().data + stream_.Size());
-    if (fromSpan &&
-        section.originalStreamOffset + (u64)section.originalStreamSize <= stream_.Size()) {
-        const ByteSpan original =
-            stream_.Span().sub(section.originalStreamOffset, section.originalStreamSize);
+    if (const ByteSpan original = fromSpan ? ShippedSection(section) : ByteSpan{}; !original.empty()) {
         ChunkReader shipped(original, section.originalStreamOffset);
         Chunk chunk;
         while (shipped.Next(chunk)) {
@@ -1022,7 +1025,7 @@ const LoadedSection* World::LoadSection(const Section& section) {
             LOG_INFO("empty region: %s keeps %s (flags %04X): always loaded", section.name.c_str(),
                      model ? model->name.c_str() : "?", instance.flags);
         }
-    if (emptyCity_ && !(section.number >= 2400 && section.number < 2700)) {
+    if (Emptied(section.number)) {
         for (const SceneryInstance& instance : loadedSection->scenery.instances) {
             loadedSection->removedNatives.push_back({ instance.sceneryNumber, instance.record });
             // A written section whose shipped objects are still in it (an
@@ -1108,6 +1111,26 @@ const LoadedSection* World::LoadSection(const Section& section) {
     sectionToLoaded_[index] = (int)loaded_.size();
     loaded_.push_back(std::move(loadedSection));
     return loaded_.back().get();
+}
+
+ByteSpan World::ShippedSection(const Section& section) const {
+    if (!Brought(section.number) || IsWorld() || IsUnderground1()) {
+        if (section.originalStreamOffset + (u64)section.originalStreamSize > stream_.Size()) return {};
+        return stream_.Span().sub(section.originalStreamOffset, section.originalStreamSize);
+    }
+    auto found = importBases_.find(section.number);
+    if (found == importBases_.end()) {
+        std::vector<u8> bytes;
+        const std::wstring path = overlayFolder_ + L"\\" + region_ + L"-" + std::to_wstring(section.number) + L"-base.frsbase";
+        if (::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES && ReadWholeFile(path, bytes) &&
+            bytes.size() > sizeof(SpanOverlayHeader))
+            bytes.erase(bytes.begin(), bytes.begin() + sizeof(SpanOverlayHeader));   // a copy of its span file
+        else
+            bytes.clear();
+        found = importBases_.emplace(section.number, std::move(bytes)).first;
+    }
+    if (!found->second.empty()) return ByteSpan{ found->second.data(), found->second.size() };
+    return SectionBytes(section);
 }
 
 ByteSpan World::SectionBytes(const Section& section) const {

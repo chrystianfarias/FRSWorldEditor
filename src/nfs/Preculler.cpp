@@ -236,7 +236,9 @@ bool Preculler::Listed(u32 sectionNumber) const {
 
 bool Preculler::IsCollisionZone(u32 zoneId) const {
     const u32 letter = zoneId / 100, number = zoneId % 100;
-    return letter >= 1 && letter <= 20 && number >= 1 && number < collisionBase_;
+    // A..T, and the letters past Z the loader opens for what the editor
+    // brings in (loader/src/Limits.cpp).
+    return ((letter >= 1 && letter <= 20) || (letter >= 27 && letter <= 63)) && number >= 1 && number < collisionBase_;
 }
 
 namespace {

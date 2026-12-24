@@ -123,7 +123,7 @@ void RegionTools::OnRegionLoaded() {
         sources_ = { world ? world->Region() : std::wstring(L"L4RA") };
         source_ = 0;
         std::strcpy(title_, "Selftest Ground");
-        empty_ = true;
+        kind_ = 1;
         preset_ = 1;
         sizeChoice_ = std::atoi(std::getenv("FRS_REGION_SELFTEST")) == 4 ? 2 : 0;   // "4": the 4 km ground
         seed_ = 7;
@@ -307,8 +307,8 @@ void RegionTools::Create() {
     io::NewRegion request;
     request.source = sources_[(size_t)source_];
     request.title = title_;
-    request.empty = empty_;
-    request.preset = preset_;
+    request.empty = kind_ != 0;
+    request.preset = kind_ == 2 ? -1 : preset_;
     request.size = sizeChoice_ == 0 ? 1000.0f : sizeChoice_ == 2 ? 4000.0f : 2000.0f;
     request.seed = (u32)std::max(1, seed_);
     nfs::CustomRegion made;
@@ -319,7 +319,7 @@ void RegionTools::Create() {
     }
     asking_ = false;
     Status(message);
-    if (made.empty) {
+    if (made.empty && !made.ForMaps()) {
         pendingName_ = made.name;
         pendingStage_ = 1;
     }
@@ -370,9 +370,15 @@ void RegionTools::DrawHud(float, float, float, float) {
     ImGui::SetNextItemWidth(300);
     ImGui::InputTextWithHint("Name", "shown in Quick Race", title_, sizeof title_);
     ImGui::Spacing();
-    if (ImGui::RadioButton("The whole city, to change", !empty_)) empty_ = false;
-    if (ImGui::RadioButton("Empty, with ground made for it", empty_)) empty_ = true;
-    if (empty_) {
+    ImGui::RadioButton("The whole city, to change", &kind_, 0);
+    ImGui::RadioButton("Empty, with ground made for it", &kind_, 1);
+    ImGui::RadioButton("Empty, for maps (add .kn5 files to it next)", &kind_, 2);
+    if (kind_ == 2) {
+        ImGui::Indent();
+        ImGui::TextWrapped("Nothing at all in it: the maps you add are its world, and the game starts on the first one.");
+        ImGui::Unindent();
+    }
+    if (kind_ == 1) {
         ImGui::Indent();
         ImGui::TextWrapped("None of the city: a square of new ground round the start, hills, grass and rock, with "
                            "a steep rim at its edge. Build on it with the roads and terrain tools. No traffic "

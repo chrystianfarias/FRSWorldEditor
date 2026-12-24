@@ -150,6 +150,7 @@ public:
     void UpdatePlacement(u32 loadedSection, int placement, const Mat4& transform);
 
     // Makes one placement the whole selection. False when it is not drawn.
+    bool SelectInstance(u32 loadedSection, const GpuInstance& instance);
     bool SelectPlacement(u32 loadedSection, int placement);
     // Makes these placements the selection.
     void SelectPlacements(const std::vector<std::pair<u32, int>>& placements);
@@ -334,6 +335,10 @@ public:
         collisionSelection_.clear();
         selectedOwner_ = nullptr; selectedExtra_ = -1;
     }
+
+    // Everything placed that is shown now -- whatever its distance -- but for
+    // the model library and the sky: what Ctrl+A means. Returns how many.
+    size_t SelectAll();
 
     // Adds the hit, or removes it when the same placement is already in.
     // Returns true when it was added.
@@ -580,7 +585,7 @@ private:
     void EndTranslucentStates(IDirect3DDevice9* device);
 
     // Outlines the selected object so it can be told apart from its neighbours.
-    void DrawSelection(IDirect3DDevice9* device);
+    void DrawSelection(IDirect3DDevice9* device, const Frustum& frustum);
 
     // Draws the collision of the sections that passed this frame's culling.
     void DrawCollision(IDirect3DDevice9* device, const std::vector<size_t>& visible);

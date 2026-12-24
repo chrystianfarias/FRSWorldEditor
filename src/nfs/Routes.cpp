@@ -202,6 +202,36 @@ size_t Graph::DropDanglingSlots() {
     return fixed;
 }
 
+size_t Graph::KeepRoutes(const std::function<bool(u16)>& keep) {
+    std::vector<Route> kept;
+    for (Route& r : routes_) {
+        if (keep(r.Id())) kept.push_back(std::move(r));
+        else reserved_.push_back(r.Id());   // links may still name it: never handed out again
+    }
+    const size_t dropped = routes_.size() - kept.size();
+    routes_ = std::move(kept);
+    // The signposts that leave a kept route stay (some lead into routes that
+    // are gone, as in the shipped race files); the node slots follow them.
+    std::vector<u16> remap(signposts_.size(), kNoSlot);
+    std::vector<Signpost> signs;
+    for (size_t i = 0; i < signposts_.size(); ++i)
+        if (Find(signposts_[i].srcRoute)) {
+            remap[i] = (u16)signs.size();
+            signs.push_back(signposts_[i]);
+        }
+    signposts_ = std::move(signs);
+    for (Route& r : routes_)
+        for (Node& n : r.nodes) {
+            u16 slots[2] = { kNoSlot, kNoSlot };
+            int k = 0;
+            for (u16 s : n.slots)
+                if (s != kNoSlot && s < remap.size() && remap[s] != kNoSlot) slots[k++] = remap[s];
+            n.slots[0] = slots[0];
+            n.slots[1] = slots[1];
+        }
+    return dropped;
+}
+
 bool Graph::AddSignpost(u16 srcRoute, u16 srcNode, u16 dstRoute, u16 dstNode, bool backward, bool flip, int a,
                         int b, std::wstring& error) {
     Route* r = Find(srcRoute);

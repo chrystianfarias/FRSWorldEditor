@@ -430,6 +430,39 @@ const std::wstring* RedirectFor(const wchar_t* name) {
     else if (clean.compare(0, 2, L".\\") == 0)        clean.erase(0, 2);
     else if (clean.find(L':') != std::wstring::npos) return nullptr;   // elsewhere on disk
 
+    // A race started without the front end (FastTest / SkipFE dev starts)
+    // reads the free-roam road graph instead of the race's own
+    // (TrackLoader 0x57F4F0..0x57F55E): its AI then drives anywhere. When
+    // the race has a graph of its own here (the race editor writes one,
+    // racers kept to the course), that one stands in for it. Free roam and
+    // the races started from the menu read what they always read.
+    // Which road graph and race path a race reads, and what the game says the
+    // race is at that moment (a race's AI going its own way is told by this).
+    if (clean.find(L"\\ROUTES") != std::wstring::npos && clean.find(L"TRACKPOSMARKERS") == std::wstring::npos) {
+        Log("race files: %S opened (race flag %d, track %d, %s, 0x88A330 = %d)", clean.c_str(),
+            *(const volatile int*)0x89E7B0, *(const volatile int*)0x89E7A0,
+            *(const volatile int*)0x89E7A4 ? "backward" : "forward", *(const volatile int*)0x88A330);
+    }
+    static const std::wstring kFreeRoam = L"\\ROUTESFREEROAM.BIN";
+    if (clean.size() > kFreeRoam.size() && clean.compare(clean.size() - kFreeRoam.size(), kFreeRoam.size(), kFreeRoam) == 0) {
+        const int race = *(const volatile int*)0x89E7B0;        // TheRaceParameters: a race, not free roam
+        const int track = *(const volatile int*)0x89E7A0;       // its track number
+        const int backward = *(const volatile int*)0x89E7A4;    // its direction
+        if (race && track > 0 && track != 4000 && track < 65536) {
+            const std::wstring own = clean.substr(0, clean.size() - kFreeRoam.size()) + L"\\ROUTES" +
+                                     std::to_wstring(track) + (backward ? L"B.BIN" : L"F.BIN");
+            for (const auto& redirect : g_redirects)
+                if (redirect.first == own) {
+                    static int logged = 0;
+                    if (logged != track) {
+                        logged = track;
+                        Log("races: race %d started without the front end: its own road graph instead of the free-roam one", track);
+                    }
+                    return &redirect.second;
+                }
+        }
+    }
+
     for (const auto& redirect : g_redirects)
         if (redirect.first == clean) return &redirect.second;
     for (const auto& alias : g_aliases)

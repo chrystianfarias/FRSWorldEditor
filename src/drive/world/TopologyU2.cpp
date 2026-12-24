@@ -235,7 +235,8 @@ TopologyManagerU2::TopologyManagerU2(VisibleSectionsU2 sections, TopologyGroupsU
     for (SectionBoundaryU2& b : Sections.Boundaries) {
         int letter = static_cast<int8_t>(static_cast<uint8_t>(b.Section / 100 + 0x40));
         int rem = b.Section % 100;
-        if (letter >= 0x41 && letter <= 0x54 && rem >= 1 && rem < DrivableLimit) Drivable.push_back(&b);
+        // ... and '['..0x7F, which FRSWorldLoader opens for what the editor brings in.
+        if (((letter >= 0x41 && letter <= 0x54) || letter >= 0x5B) && rem >= 1 && rem < DrivableLimit) Drivable.push_back(&b);
     }
     GroupEnabled.resize(Groups.Hash.size());
     for (size_t i = 0; i < GroupEnabled.size(); i++) GroupEnabled[i] = static_cast<int8_t>(i == 0 ? 1 : 0);   // TopologyManager::Init 0x5D8350

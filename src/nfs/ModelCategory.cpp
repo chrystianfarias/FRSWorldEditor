@@ -57,6 +57,7 @@ std::wstring PlantsSub(const std::string& n) {
 
 ModelCategory CategorizeModel(const std::string& name) {
     if (StartsWith(name, "FRS_"))                               return { L"My objects", L"" };
+    if (StartsWith(name, "KN5_"))                               return { L"Imported maps", L"" };
     if (StartsWith(name, "XB_") || StartsWith(name, "XBU_"))    return { L"Buildings", L"" };
     if (StartsWith(name, "XO_") || StartsWith(name, "XOU_"))    return { L"Objects", ObjectsSub(name) };
     if (StartsWith(name, "XS_"))                                return { L"Signs", SignsSub(name) };
@@ -72,7 +73,7 @@ ModelCategory CategorizeModel(const std::string& name) {
 
 const std::vector<std::wstring>& ModelCategoryOrder() {
     static const std::vector<std::wstring> order = {
-        L"My objects", L"Buildings", L"Objects", L"Signs", L"Walls and fences",
+        L"My objects", L"Imported maps", L"Buildings", L"Objects", L"Signs", L"Walls and fences",
         L"Trees and plants", L"Vehicles", L"District pieces", L"Race graphics",
         L"Terrain and roads", L"Sky and backdrop" };
     return order;

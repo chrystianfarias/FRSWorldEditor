@@ -103,7 +103,7 @@ size_t WorldFlaresU2::Load(const nfs::World& world) {
     // editor wrote has the city's switched off (count 0) and keeps its own.
     const ByteSpan stream = world.StreamBytes();
     const auto cityOnly = [&](const nfs::Section& section, const ByteSpan& bytes) {
-        if (!world.EmptyCity() || (section.number >= 2400 && section.number < 2700)) return false;
+        if (!world.Emptied(section.number)) return false;
         return bytes.data >= stream.data && bytes.data < stream.data + stream.size;
     };
     for (const nfs::Section& section : world.Table().Sections()) {

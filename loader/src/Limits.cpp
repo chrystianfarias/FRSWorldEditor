@@ -51,6 +51,18 @@
 //    None is raised by default -- some may have a fixed array of the same
 //    size elsewhere -- and each pool made is written to the log once, with
 //    the count it got.
+//
+// 6. The section table. The object at 0x883E70 keeps one pointer per section
+//    number in a fixed array of 2800 (+0x50, 0x883EC0), then a count
+//    (0x886A80) and 512 nodes of 28 bytes with their free list (0x88A284).
+//    So of the numbers past Z that part 2 opens, only 2700..2799 have a place:
+//    2800 and up are read and written over the count and the nodes, and the
+//    game dies while the region loads. The 24 places that index the array by
+//    its address now use one of this plugin's own, an entry for every 16-bit
+//    number; the array's get (0x5DB680) and release (0x5DB6E0) are replaced,
+//    and take a node of this plugin's when the game's 512 are all in use. A
+//    node of ours that is let go joins the game's free list like any other:
+//    nothing rebuilds that list after the game has started.
 
 #include "Loader.h"
 
@@ -259,6 +271,96 @@ __declspec(naked) void NewSlotPoolHook() {
     }
 }
 
+// ---- 6. the section table
+
+constexpr uintptr_t kSectionArray = 0x883EC0;    // u32[2800]
+constexpr uintptr_t kNodesInUse   = 0x886A80;
+constexpr uintptr_t kFreeNodes    = 0x88A284;    // the free list's sentinel: first, last
+constexpr uintptr_t kNodeGet      = 0x5DB680;
+constexpr uintptr_t kNodeRelease  = 0x5DB6E0;
+constexpr size_t    kNodeWords    = 7;
+
+// `op reg, [index * 4 + 883EC0h]` in its forms: the address is at +3. Some
+// read the entries after the index too (loops unrolled ten at a time).
+constexpr uintptr_t kSectionSites[] = {
+    0x48E302, 0x48E351, 0x4918C6, 0x5A8C4E, 0x5DB0E3, 0x5DC090, 0x5DC0A1, 0x5DC0CC,
+    0x5DFBE1, 0x5DFBF1, 0x5DFC1C, 0x5E03CD, 0x5E9730, 0x5E9756, 0x5E9775, 0x5E9794,
+    0x5E97B3, 0x5E97D2, 0x5E97F1, 0x5E9810, 0x5E982F, 0x5E984E, 0x5E988E, 0x5E99F9 };
+
+unsigned* g_sections = nullptr;       // entry 0 of the table; the index is signed, 16 bits
+unsigned* g_ownNodes = nullptr;       // one for every number there can be: they cannot run out
+size_t g_ownNodesUsed = 0;
+
+unsigned* NewSectionNode() {
+    unsigned* sentinel = (unsigned*)kFreeNodes;
+    if (sentinel[0] != (unsigned)kFreeNodes) {
+        unsigned* node = (unsigned*)sentinel[0];
+        unsigned* next = (unsigned*)node[0];
+        unsigned* before = (unsigned*)node[1];
+        before[0] = (unsigned)(uintptr_t)next;
+        next[1] = (unsigned)(uintptr_t)before;
+        return node;
+    }
+    if (g_ownNodesUsed == 0) Log("limits: the game's 512 section nodes are all in use; the next ones are this plugin's");
+    return g_ownNodes + kNodeWords * g_ownNodesUsed++;
+}
+
+// The game calls both as thiscall with one argument (ret 4): __fastcall with
+// edx unused is the same call. ebx, esi, edi and ebp are kept.
+unsigned __fastcall GetSectionNode(void*, void*, int number) {
+    unsigned& entry = g_sections[(short)number];
+    if (!entry) {
+        ++*(int*)kNodesInUse;
+        unsigned* node = NewSectionNode();
+        std::memset(node, 0, kNodeWords * sizeof(unsigned));
+        entry = (unsigned)(uintptr_t)node;
+    }
+    ++*(unsigned*)entry;              // its references
+    return entry;
+}
+
+void __fastcall ReleaseSectionNode(void*, void*, int number) {
+    unsigned& entry = g_sections[(short)number];
+    unsigned* node = (unsigned*)entry;
+    if (!node || --node[0] != 0) return;
+    --*(int*)kNodesInUse;
+    unsigned* sentinel = (unsigned*)kFreeNodes;
+    unsigned* last = (unsigned*)sentinel[1];
+    last[0] = entry;
+    sentinel[1] = entry;
+    node[1] = (unsigned)(uintptr_t)last;
+    node[0] = (unsigned)kFreeNodes;
+    entry = 0;
+}
+
+// All of it or none: every place is looked at before the first is changed.
+void InstallSectionTable() {
+    static const unsigned char get[] = { 0x53, 0x8B, 0x5C, 0x24, 0x08, 0x56, 0x8B, 0xF1, 0x8B, 0x44, 0x9E, 0x50 };
+    static const unsigned char release[] = { 0x57, 0x8B, 0x7C, 0x24, 0x08, 0x8B, 0x44, 0xB9, 0x50 };
+    if (!Expect(kNodeGet, get, sizeof(get), "the section table's get") ||
+        !Expect(kNodeRelease, release, sizeof(release), "the section table's release"))
+        return;
+    for (uintptr_t site : kSectionSites)
+        if (const unsigned at = Peek<unsigned>(site + 3); at < kSectionArray || at > kSectionArray + 9 * 4) {
+            Log("limits: section table: 0x%06X does not read it (another mod?); all left as it is", (unsigned)site);
+            return;
+        }
+    unsigned* table = (unsigned*)::VirtualAlloc(nullptr, kKeys * sizeof(unsigned), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    g_ownNodes = (unsigned*)::VirtualAlloc(nullptr, kKeys * kNodeWords * sizeof(unsigned), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!table || !g_ownNodes) {
+        Log("limits: no memory for the section table; left as it is");
+        return;
+    }
+    g_sections = table + kKeys / 2;
+    for (uintptr_t site : kSectionSites) {
+        const unsigned address = (unsigned)(uintptr_t)g_sections + (Peek<unsigned>(site + 3) - (unsigned)kSectionArray);
+        Patch((unsigned char*)site + 3, &address, 4);
+    }
+    PatchJump((unsigned char*)kNodeGet, 5, (const void*)&GetSectionNode);
+    PatchJump((unsigned char*)kNodeRelease, 5, (const void*)&ReleaseSectionNode);
+    Log("limits: section table: every section number instead of 0..2799");
+}
+
 } // namespace
 
 void InstallLimits() {
@@ -294,6 +396,10 @@ void InstallLimits() {
             Log("limits: slot pools: [Limits] in FRSWorldLoader.ini raises any of them by name");
         }
     }
+
+    // 6. The section table.
+    if (!Setting(L"Limits", L"SectionTable", 1)) Log("limits: section table: off ([Limits] SectionTable=0)");
+    else InstallSectionTable();
 
     static const unsigned char slot[] = { 0x8B, 0x4C, 0x24, 0x04, 0x66, 0x85, 0xC9, 0x75, 0x05 };
     if (!Setting(L"Limits", L"CollisionSlots", 1)) Log("limits: collision slots: off ([Limits] CollisionSlots=0)");

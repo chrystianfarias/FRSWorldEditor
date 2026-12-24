@@ -9,11 +9,14 @@
 #include "drive/DriveMode.h"
 #include "ui/FogTools.h"
 #include "ui/RegionTools.h"
+#include "ui/SpawnTools.h"
+#include "ui/MinimapTools.h"
 #include "ui/ImportTools.h"
 #include "io/SectionSplice.h"
 #include "ui/HiddenItems.h"
 #include "ui/ReferenceImages.h"
 #include "ui/ZoneTools.h"
+#include "ui/TrackTools.h"
 #include "ui/OnlineLibrary.h"
 #include "io/PlacementWrite.h"
 #include "io/NfswPlacementWrite.h"
@@ -59,7 +62,7 @@ const wchar_t* kWindowTitle = L"FRS World Editor - Need for Speed Underground 2"
 const wchar_t* kSettingsKey = L"Software\\FRSWorldEditor";
 const wchar_t* kSupportUrl = L"https://buymeacoffee.com/chrystianfarias";
 // Bumped when the setup has something new to install; an older value runs it again.
-constexpr DWORD kSetupVersion = 2;   // 2: loader applies edits only to their own region
+constexpr DWORD kSetupVersion = 3;   // 2: loader applies edits only to their own region; 3: the section table
 // Asks for the setup once the window is up, on the first run.
 constexpr UINT kRunSetupMessage = WM_APP + 1;
 // FRSFastTest reads its switch when the game starts; this long after the
@@ -557,7 +560,28 @@ LRESULT MainWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             if (viewport_.Handle()) ::SetFocus(viewport_.Handle());
             return 0;
 
+        case WM_DROPFILES: {
+            const HDROP drop = (HDROP)wParam;
+            std::vector<std::wstring> paths;
+            const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0);
+            for (UINT k = 0; k < count; ++k) {
+                std::wstring path((size_t)::DragQueryFileW(drop, k, nullptr, 0) + 1, L'\0');
+                path.resize(::DragQueryFileW(drop, k, path.data(), (UINT)path.size()));
+                paths.push_back(std::move(path));
+            }
+            ::DragFinish(drop);
+            if (trackTools_ && !trackTools_->Dropped(paths))
+                SetStatusText(2, L"Only Assetto Corsa maps (.kn5), or folders with them, can be dropped here");
+            return 0;
+        }
+
         case WM_CLOSE:
+            // The import reads the open region: it has to end first.
+            if (trackTools_ && trackTools_->Busy()) {
+                ::MessageBoxW(window_, L"The maps are still being added. Wait for it to finish, or press Stop first.",
+                              kWindowTitle, MB_ICONINFORMATION | MB_OK);
+                return 0;
+            }
             if (!ConfirmUnsavedPlacements() || !ConfirmWorldFileSaved()) return 0;
             RestoreFastBoot();
             game_.Release();   // an owned window would be destroyed with the editor
@@ -788,6 +812,25 @@ void MainWindow::OnCreate() {
         zoneTools_ = zones.get();
         extensions_.push_back(std::move(zones));
     }
+    // Assetto Corsa tracks brought in (ui/TrackTools.h): World > Add Assetto
+    // Corsa Maps, and files dropped on the window.
+    {
+        TrackToolsHost host;
+        host.window = window_;
+        host.menu = menu_;
+        host.viewport = &viewport_;
+        host.world = [this] { return world_.get(); };
+        host.gameFolder = [this] { return gameFolder_; };
+        host.status = [this](const std::wstring& text) { SetStatusText(2, text); };
+        host.confirmUnsaved = [this] { return ConfirmUnsavedPlacements(); };
+        host.reopenRegion = [this](const std::wstring& region) { ReopenRegions(region); };
+        host.chooseGame = [this] { ::PostMessageW(window_, WM_COMMAND, ID_FILE_OPEN_GAME, 0); };
+        host.gameRunning = [this] { return game_.Running(); };
+        auto tracks = std::make_unique<TrackTools>(std::move(host));
+        trackTools_ = tracks.get();
+        extensions_.push_back(std::move(tracks));
+        ::DragAcceptFiles(window_, TRUE);
+    }
     // Fog by neighbourhood (ui/FogTools.h): View > Fog by Neighbourhood.
     {
         FogToolsHost host;
@@ -848,9 +891,50 @@ void MainWindow::OnCreate() {
         collisionTools_ = tools.get();
         extensions_.push_back(std::move(tools));
     }
+    // The car's start point, put down by hand (ui/SpawnTools.h): Start menu.
+    {
+        SpawnToolsHost host;
+        host.window = window_;
+        host.menu = menu_;
+        host.viewport = &viewport_;
+        host.world = [this] { return world_.get(); };
+        host.gameFolder = [this] { return gameFolder_; };
+        host.status = [this](const std::wstring& text) { SetStatusText(2, text); };
+        host.menuChecks = [this] { UpdateMenuChecks(); };
+        host.groundAt = [this](int x, int y, Vec3& point) { return world_ && GroundAtPixel(x, y, point); };
+        host.viewCentre = [this](Vec3& point) { return world_ && ViewCentrePoint(point); };
+        host.activateTool = [this] { return ActivateViewportTool(spawnTools_); };
+        auto spawn = std::make_unique<SpawnTools>(std::move(host));
+        spawnTools_ = spawn.get();
+        extensions_.push_back(std::move(spawn));
+    }
+#ifndef FRS_NO_REGIONS
+    // The minimap of a region the editor made (ui/MinimapTools.h): World menu.
+    {
+        MinimapToolsHost host;
+        host.window = window_;
+        host.menu = menu_;
+        host.world = [this] { return world_.get(); };
+        host.gameFolder = [this] { return gameFolder_; };
+        host.status = [this](const std::wstring& text) { SetStatusText(2, text); };
+        host.menuChecks = [this] { UpdateMenuChecks(); };
+        host.device = [this]() -> IDirect3DDevice9* {
+            return viewport_.GetRenderer().Context() ? viewport_.GetRenderer().Context()->Device() : nullptr;
+        };
+        host.gameRunning = [this] { return game_.Running(); };
+        extensions_.push_back(std::make_unique<MinimapTools>(std::move(host)));
+    }
+#endif
     // Test drive with the game's own physics (drive/DriveMode.h).
     {
         DriveModeHost host;
+        host.spawnPoint = [this](Vec3& at, float& headingDegrees) {
+            nfs::SpawnPoint spawn;
+            if (!spawnTools_ || !spawnTools_->InUse(spawn)) return false;
+            at = { spawn.x, spawn.y, spawn.z };
+            headingDegrees = spawn.heading;
+            return true;
+        };
         host.window = window_;
         host.menu = menu_;
         host.toolbar = toolbar_;
@@ -1137,6 +1221,7 @@ void MainWindow::StorePanelSizes() const {
 // ---------------------------------------------------------------------------
 
 bool MainWindow::HandleToolShortcut(const MSG& message) {
+    if (trackTools_ && trackTools_->Busy()) return false;
     if (message.message != WM_KEYDOWN || message.hwnd != viewport_.Handle() ||
         viewport_.Looking() || viewport_.Transforming() || viewport_.GizmoDragging() ||
         ::GetKeyState(VK_CONTROL) < 0 || ::GetKeyState(VK_MENU) < 0) return false;
@@ -1158,6 +1243,8 @@ bool MainWindow::ActivateViewportTool(const EditorExtension* owner) {
 }
 
 void MainWindow::OnCommand(int id, int notification, HWND control) {
+    // Nothing may change under an import: it reads the region that is open.
+    if (trackTools_ && trackTools_->Busy()) return;
     if (properties_.OnCommand(id)) return;
     if (control && control == sideSearch_ && notification == EN_CHANGE && sideTab_ == 0 && !shell_) {
         PopulateSectionTree();
@@ -1430,6 +1517,10 @@ void MainWindow::OnCommand(int id, int notification, HWND control) {
         case ID_OBJECT_PROPERTIES: EditSelectedPlacement(); break;
         case ID_OBJECT_SNAP:       SnapSelectedPlacement(); break;
         case ID_OBJECT_COPY:       CopySelection(); break;
+        case ID_OBJECT_SELECT_ALL: SelectAllObjects(); break;
+        case ID_OBJECT_DESELECT:   viewport_.GetRenderer().ClearSelection(); break;
+        case ID_OBJECT_CUT:        CutSelection(); break;
+        case ID_OBJECT_DUPLICATE:  DuplicateSelection(); break;
         case ID_OBJECT_PASTE:      PasteClipboard(); break;
         case ID_OBJECT_SAVE:       SavePlacements(true); break;
         case ID_OBJECT_GRAB:
@@ -1540,8 +1631,9 @@ void MainWindow::ShowAbout() {
         L"share and adapt it, crediting Chrystian Farias, and not for commercial purposes -- it may "
         L"not be sold.\n\n"
         L"Uses the Win32 property grid by David MacDermot (CPOL). The package includes Ultimate ASI "
-        L"Loader by ThirteenAG (MIT). Need for Speed is a trademark of Electronic Arts; this is a fan "
-        L"project, not affiliated with EA.\n\n"
+        L"Loader by ThirteenAG (MIT). The map import uses meshoptimizer by Arseny Kapoulkine (MIT), "
+        L"Clipper2 by Angus Johnson (BSL-1.0) and bcdec by Sergii Kudlai (MIT). Need for Speed is a "
+        L"trademark of Electronic Arts; this is a fan project, not affiliated with EA.\n\n"
         L"If the editor helps you, you can buy me a coffee:\n"
         L"https://buymeacoffee.com/chrystianfarias\n\n"
         L"Open that page now?",
@@ -2059,6 +2151,17 @@ void MainWindow::WriteLaunchPose() {
     const std::wstring path = gameFolder_ + L"\\models\\launch-pose.txt";
     ::DeleteFileW(path.c_str());
     if (!world_) return;
+    // The start point put down by hand, when there is one (ui/SpawnTools.h).
+    nfs::SpawnPoint spawn;
+    if (spawnTools_ && spawnTools_->InUse(spawn)) {
+        ::CreateDirectoryW((gameFolder_ + L"\\models").c_str(), nullptr);
+        FILE* file = nullptr;
+        if (::_wfopen_s(&file, path.c_str(), L"wt") != 0 || !file) return;
+        std::fprintf(file, "pose %.3f %.3f %.3f %.2f\n", spawn.x, spawn.y, spawn.z, spawn.heading);
+        std::fclose(file);
+        LOG_INFO("launch pose: the start point (%.1f, %.1f, %.1f) heading %.1f", spawn.x, spawn.y, spawn.z, spawn.heading);
+        return;
+    }
     const Camera& camera = viewport_.GetCamera();
     const Vec3 eye = camera.Position();
     float ground = 0.0f;
@@ -3988,6 +4091,10 @@ void MainWindow::PlaceModel(u32 hash, bool copy, size_t target, const Vec3& poin
 
     LOG_INFO("placed %s in section %s at (%.2f, %.2f, %.2f)", model->name.c_str(),
              section->info->name.c_str(), point.x, point.y, point.z);
+    // A barrier (or, with that switched on, any object) gets its collision at
+    // once, as Collision > Make Collision for Selected Objects would make it.
+    if (collisionTools_ && collisionTools_->WantsAutoCollision(model->name))
+        ::PostMessageW(window_, WM_COMMAND, MAKEWPARAM(CollisionTools::kGenerateCommand, 0), 0);
 }
 
 void MainWindow::EditSelectedPlacement() {
@@ -4041,18 +4148,38 @@ void MainWindow::DeleteSelectedPlacement() {
     // The map's own objects are removed rather than deleted: their records
     // stay, matrix zeroed, so nothing that counts records moves.
     size_t removed = 0;
+    std::unordered_set<u64> gone;
+    std::map<u32, std::set<std::pair<u32, u32>>> already;     // by section: all of a map may be selected
     for (const PickResult& picked : viewport_.GetRenderer().Selection()) {
         if (!picked.IsNative()) continue;
         nfs::LoadedSection* loaded = world_->MutableLoaded(picked.loadedSection);
         if (!loaded || (size_t)picked.native >= loaded->scenery.instances.size()) continue;
         const nfs::SceneryInstance& instance = loaded->scenery.instances[(size_t)picked.native];
         const auto key = std::make_pair(instance.sceneryNumber, instance.record);
-        if (std::find(loaded->removedNatives.begin(), loaded->removedNatives.end(), key) ==
-            loaded->removedNatives.end())
-            loaded->removedNatives.push_back(key);
+        const auto [known, fresh] = already.try_emplace(picked.loadedSection);
+        if (fresh) known->second.insert(loaded->removedNatives.begin(), loaded->removedNatives.end());
+        if (known->second.insert(key).second) loaded->removedNatives.push_back(key);
         loaded->placementsChanged = true;
         ++removed;
+        gone.insert(nfs::PlacementKey(loaded->scenery.ModelHash(instance), instance.transform));
     }
+    // Neighbouring sections list what they share, and the view draws it once:
+    // the other sections' records of the same thing go with it, or it would
+    // still stand there -- here, and in the game from the next street.
+    if (!gone.empty() && !world_->IsWorld())
+        for (size_t s = 0; s < world_->Loaded().size(); ++s) {
+            nfs::LoadedSection* loaded = world_->MutableLoaded(s);
+            if (!loaded) continue;
+            for (const nfs::SceneryInstance& instance : loaded->scenery.instances) {
+                if (!gone.count(nfs::PlacementKey(loaded->scenery.ModelHash(instance), instance.transform))) continue;
+                const auto [known, fresh] = already.try_emplace((u32)s);
+                if (fresh) known->second.insert(loaded->removedNatives.begin(), loaded->removedNatives.end());
+                const auto key = std::make_pair(instance.sceneryNumber, instance.record);
+                if (!known->second.insert(key).second) continue;
+                loaded->removedNatives.push_back(key);
+                loaded->placementsChanged = true;
+            }
+        }
 
     if (chosen.empty() && removed == 0) {
         SetStatusText(2, L"Select scenery objects to delete first.");
@@ -4072,6 +4199,38 @@ void MainWindow::DeleteSelectedPlacement() {
     viewport_.GetRenderer().RebuildInstances(*world_);
     SetStatusText(2, Format(L"Deleted %zu placed objects, removed %zu of the map's own "
                             L"(not written yet: Ctrl+Shift+S)", chosen.size(), removed));
+}
+
+// Ctrl+A: every object of the map that is shown, near or far.
+void MainWindow::SelectAllObjects() {
+    if (!world_) return;
+    if (meshTools_ && meshTools_->Active()) {
+        SetStatusText(2, L"Finish editing the object first (Tab).");
+        return;
+    }
+    const size_t count = viewport_.GetRenderer().SelectAll();
+    SetStatusText(2, count ? Format(L"%zu objects selected. Del removes them all, Ctrl+C copies, Ctrl+Z takes a change back, Esc lets go.", count)
+                           : std::wstring(L"There is no object to select here."));
+}
+
+void MainWindow::CutSelection() {
+    if (!world_) return;
+    CopySelection();
+    ::SendMessageW(window_, WM_COMMAND, MAKEWPARAM(ID_OBJECT_DELETE, 0), 0);
+}
+
+// Ctrl+D: copies beside the originals, selected, ready for G to move them.
+void MainWindow::DuplicateSelection() {
+    if (!world_) return;
+    if (viewport_.GetRenderer().Selection().empty() && !viewport_.GetRenderer().HasExtensionSelection()) {
+        SetStatusText(2, L"Select what to duplicate first.");
+        return;
+    }
+    const auto kept = clipboard_;
+    CopySelection();
+    const Vec3 beside{ 2.0f, 2.0f, 0.0f };                    // two at one spot would look like one
+    PasteClipboard(&beside);
+    if (!kept.empty()) clipboard_ = kept;
 }
 
 void MainWindow::CopySelection() {
@@ -4132,7 +4291,7 @@ void MainWindow::CopySelection() {
                                   clipboard_.size()));
 }
 
-void MainWindow::PasteClipboard() {
+void MainWindow::PasteClipboard(const Vec3* moved) {
     if (world_)
         for (auto& extension : extensions_)
             if (extension->Paste()) return;
@@ -4170,7 +4329,7 @@ void MainWindow::PasteClipboard() {
     if (containsRoad && hit.Hit() && hit.distance < 2000.0f) point.z += 0.025f;
     pivot = pivot * (1.0f / (float)clipboard_.size());
     pivot.z = lowest;
-    const Vec3 shift = point - pivot;
+    const Vec3 shift = moved ? *moved : point - pivot;
 
     std::vector<std::pair<u32, int>> pasted;
     size_t copiedModels = 0, skipped = 0;
@@ -4574,7 +4733,12 @@ bool MainWindow::ViewCentrePoint(Vec3& point) {
     // object; a point needs ground under it, so a miss is not a place.
     RECT client{};
     ::GetClientRect(viewport_.Handle(), &client);
-    const Ray ray = viewport_.RayAt(client.right / 2, client.bottom / 2);
+    return GroundAtPixel(client.right / 2, client.bottom / 2, point);
+}
+
+bool MainWindow::GroundAtPixel(int x, int y, Vec3& point) {
+    if (!world_) return false;
+    const Ray ray = viewport_.RayAt(x, y);
     PickResult hit;
     if (!viewport_.GetRenderer().Pick(ray, hit) || hit.distance > 2000.0f) return false;
     point = ray.origin + ray.direction * hit.distance;

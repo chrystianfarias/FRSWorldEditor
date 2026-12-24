@@ -38,6 +38,8 @@ std::wstring ParentFolder(std::wstring path)
 
 } // namespace
 
+bool GatherSections(nfs::World& world, std::vector<SectionCollisionInput>& sections, std::wstring& error);
+
 bool GatherTrackWorldInputs(nfs::World& world, std::vector<uint8_t>& layout,
                             std::vector<SectionCollisionInput>& sections, std::wstring& error)
 {
@@ -46,6 +48,13 @@ bool GatherTrackWorldInputs(nfs::World& world, std::vector<uint8_t>& layout,
     if (!world.IsOpen()) { error = L"No region is open."; return false; }
 
     // The layout file as the game reads it: the shipped bytes with the editor's layout spans laid over.
+    // With maps or regions brought in, the game is served a whole new region
+    // file (its zones and outlines included): that one, or the fast test's
+    // topology has only the city's outlines and the car falls through the maps.
+    if (!world.ServedLayout().empty()) {
+        layout = world.ServedLayout();
+        return GatherSections(world, sections, error);
+    }
     const ByteSpan shipped = world.LayoutBytes();
     layout.assign(shipped.begin(), shipped.end());
     for (const SpanOverlay& span : world.Spans()) {
@@ -54,6 +63,11 @@ bool GatherTrackWorldInputs(nfs::World& world, std::vector<uint8_t>& layout,
         if (end > layout.size()) layout.resize(end, 0);
         std::copy(span.bytes.begin(), span.bytes.end(), layout.begin() + static_cast<std::ptrdiff_t>(span.fileOffset));
     }
+    return GatherSections(world, sections, error);
+}
+
+bool GatherSections(nfs::World& world, std::vector<SectionCollisionInput>& sections, std::wstring& error)
+{
 
     // Every positioned section with collision (TrackWorld.cs skips placeholders, the library and empty entries).
     const std::vector<nfs::Section>& table = world.Table().Sections();

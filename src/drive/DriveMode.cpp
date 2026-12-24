@@ -311,6 +311,17 @@ bool DriveMode::Start() {
         if (host_.viewCentre(centre) && Length(centre - camera.Position()) < 400.0f) point = centre;
     }
     float heading = camera.Yaw();
+    // The start point put down by hand, unless Shift asks for the view.
+    bool fromSpawn = false;
+    if (host_.spawnPoint && ::GetKeyState(VK_SHIFT) >= 0) {
+        Vec3 at;
+        float degrees = 0.0f;
+        if (host_.spawnPoint(at, degrees)) {
+            point = at;
+            heading = Radians(degrees);
+            fromSpawn = true;
+        }
+    }
     // FRS_DRIVE_START="x y z headingDegrees": a fixed start, for captures of the drive.
     if (const char* at = std::getenv("FRS_DRIVE_START")) {
         float x = 0, y = 0, z = 0, deg = 0;
@@ -327,14 +338,20 @@ bool DriveMode::Start() {
     }
     startPoint_ = point;
     startHeading_ = heading;
+    safePoint_ = point;
+    safeHeading_ = heading;
+    safeClock_ = 0.0f;
+    LOG_INFO("test drive: starts %s at (%.1f, %.1f, %.1f)", fromSpawn ? "on the start point" : "at the view", point.x, point.y, point.z);
 
     active_ = true;
     // The drive is seen the way the game draws it; Stop puts the editor's choice back.
     gameLookBefore_ = host_.viewport->GetRenderer().GameLook();
     host_.viewport->GetRenderer().SetGameLook(true);
     ::SetFocus(host_.viewport->Handle());
-    Status(L"Fast test: arrows/WASD drive, Space handbrake, Shift nitrous, Q/E gears, C camera, "
-           L"R restart, F nearest ground, Esc stop");
+    Status(fromSpawn ? L"Fast test from the start point (Shift+Fast test: from the view): arrows/WASD drive, Space handbrake, "
+                       L"Shift nitrous, Q/E gears, C camera, R restart, F nearest ground, Esc stop"
+                     : L"Fast test: arrows/WASD drive, Space handbrake, Shift nitrous, Q/E gears, C camera, "
+                       L"R restart, F nearest ground, Esc stop");
     if (host_.menuChecks) host_.menuChecks();
     return true;
 }
@@ -495,6 +512,33 @@ void DriveMode::SimFrame() {
     braking_ = sim_->Driver.Brake > bb::X87::Bits(0x3D4CCCCDu);
     if (camera_) camera_->AfterSimFrame();
     if (sound_) sound_->SimFrame(*sim_);
+    CatchFall();
+}
+
+// A car off the edge of what has collision falls for ever: like the game's own
+// reset, it is put back where it last stood on the ground. Where it stood is
+// remembered every half second while there is ground just under it.
+void DriveMode::CatchFall() {
+    if (!sim_ || !track_) return;
+    const auto p = sim_->Position();
+    float ground = 0.0f;
+    const bool onGround = track_->TryGroundHeight(p[0], p[1], p[2] + 1.0f, ground) && p[2] - ground < 2.5f && p[2] - ground > -1.5f;
+    safeClock_ += kSimFrame;
+    if (onGround && safeClock_ >= 0.5f) {
+        safeClock_ = 0.0f;
+        const auto r = sim_->Rotation3x3();
+        safePoint_ = { p[0], p[1], ground };
+        safeHeading_ = std::atan2(r[1], r[0]);
+    }
+    if (p[2] < safePoint_.z - 25.0f) {
+        std::wstring error;
+        LOG_INFO("test drive: the car fell at (%.1f, %.1f, %.1f); back at (%.1f, %.1f, %.1f)", p[0], p[1], p[2], safePoint_.x,
+                 safePoint_.y, safePoint_.z);
+        if (Spawn(safePoint_, safeHeading_, error)) {
+            message_ = L"The car fell off the collision: it is back where it last stood (no collision there)";
+            messageTime_ = 4.0f;
+        }
+    }
 }
 
 void DriveMode::Frame(float deltaSeconds) {

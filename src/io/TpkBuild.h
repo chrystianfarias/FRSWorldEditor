@@ -32,5 +32,8 @@ struct TpkTables {
 // Returns false and fills `error` only when the original tables are malformed --
 // a header table whose length is not a whole number of entries, say, which would
 // mean the pack was not understood rather than that the new texture is bad.
+//
+// With `onlyAdded` the pack's own textures are the models for the new ones'
+// headers and nothing more: the result holds the new ones alone.
 bool BuildTpkTables(const TpkTables& original, const std::vector<NewTexture>& added,
-                    TpkTables& out, std::wstring& error);
+                    TpkTables& out, std::wstring& error, bool onlyAdded = false);

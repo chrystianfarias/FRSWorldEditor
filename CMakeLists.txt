@@ -39,6 +39,12 @@ add_executable(FRSWorldEditor WIN32
     src/io/DistrictFog.cpp
     src/io/RegionCreate.cpp
     src/io/RegionImport.cpp
+    src/io/Kn5.cpp
+    src/io/ImageDecode.cpp
+    src/io/TrackImport.cpp
+    src/io/TrackSelfTest.cpp
+    src/io/GameMemory.cpp
+    src/io/Minimap.cpp
     src/io/MarkerEffects.cpp
     src/io/LightFlares.cpp
     src/nfs/CustomRegions.cpp
@@ -88,6 +94,9 @@ add_executable(FRSWorldEditor WIN32
     src/ui/FogTools.cpp
     src/ui/RegionTools.cpp
     src/ui/ImportTools.cpp
+    src/ui/TrackTools.cpp
+    src/ui/SpawnTools.cpp
+    src/ui/MinimapTools.cpp
     src/terrain/Procedural.cpp
     src/ui/ReferenceImages.cpp
     src/ui/ZoneTools.cpp
@@ -123,6 +132,9 @@ add_executable(FRSWorldEditor WIN32
     src/ui/WorldDialogs.cpp
 
     third_party/propertygrid/propertyGrid.cpp
+    third_party/meshoptimizer/simplifier.cpp
+    third_party/meshoptimizer/allocator.cpp
+    third_party/clipper2/clipper.engine.cpp
     src/ui/ImGuiLayer.cpp
     third_party/phosphor/PhosphorFont.cpp
     third_party/imgui/imgui.cpp
@@ -213,13 +225,15 @@ endif()
 
 # Dear ImGui (docking branch, MIT): the panels over the viewport.
 target_include_directories(FRSWorldEditor PRIVATE third_party/imgui third_party/phosphor
-    third_party/cgltf third_party/json)
+    third_party/cgltf third_party/json third_party/meshoptimizer third_party/clipper2 third_party/bcdec)
 # Sketchfab: HTTPS, the login's local callback, the token kept with DPAPI.
 target_link_libraries(FRSWorldEditor PRIVATE winhttp ws2_32 crypt32)
 target_link_libraries(FRSWorldEditor PRIVATE imm32 dwmapi)
 set_source_files_properties(third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
     third_party/imgui/imgui_impl_dx9.cpp third_party/imgui/imgui_impl_win32.cpp
+    third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp
+    third_party/clipper2/clipper.engine.cpp
     PROPERTIES COMPILE_OPTIONS "/W0")
 
 # Headless format probe: reads the shipped NFS World files and exits without

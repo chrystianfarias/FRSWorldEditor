@@ -101,7 +101,7 @@ $rule = "=" * 76
 $license = @(
     "FRS World Editor $Version",
     "",
-    "This package holds works under three licenses.",
+    "This package holds works under several licenses.",
     "",
     $rule,
     "1. FRS World Editor (FRSWorldEditor.exe), FRS World Loader",
@@ -126,7 +126,28 @@ $license = @(
     "   https://github.com/ThirteenAG/Ultimate-ASI-Loader",
     $rule,
     "",
-    (Get-Content (Join-Path $asiLoader "LICENSE.txt") -Raw).TrimEnd()
+    (Get-Content (Join-Path $asiLoader "LICENSE.txt") -Raw).TrimEnd(),
+    "",
+    $rule,
+    "4. meshoptimizer, by Arseny Kapoulkine, compiled into FRSWorldEditor.exe -- MIT",
+    "   https://github.com/zeux/meshoptimizer",
+    $rule,
+    "",
+    (Get-Content (Join-Path $root "third_party\meshoptimizer\LICENSE.md") -Raw).TrimEnd(),
+    "",
+    $rule,
+    "5. Clipper2, by Angus Johnson, compiled into FRSWorldEditor.exe -- Boost 1.0",
+    "   https://github.com/AngusJohnson/Clipper2",
+    $rule,
+    "",
+    (Get-Content (Join-Path $root "third_party\clipper2\LICENSE") -Raw).TrimEnd(),
+    "",
+    $rule,
+    "6. bcdec, by Sergii Kudlai, compiled into FRSWorldEditor.exe -- MIT / Unlicense",
+    "   https://github.com/iOrange/bcdec",
+    $rule,
+    "",
+    (Get-Content (Join-Path $root "third_party\bcdec\LICENSE") -Raw).TrimEnd()
 )
 ($license -join "`r`n") + "`r`n" | Set-Content (Join-Path $stage "LICENSE.txt") -Encoding utf8 -NoNewline
 

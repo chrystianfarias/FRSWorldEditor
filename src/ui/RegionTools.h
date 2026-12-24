@@ -66,7 +66,7 @@ private:
     std::vector<std::wstring> sources_;
     int source_ = 0;
     char title_[32] = {};
-    bool empty_ = false;
+    int  kind_ = 0;                    // 0 the city, 1 empty with ground, 2 empty for maps
     int preset_ = 1;
     int sizeChoice_ = 1;               // 1, 2 or 4 km
     int seed_ = 1;

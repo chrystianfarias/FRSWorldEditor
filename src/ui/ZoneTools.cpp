@@ -1,7 +1,9 @@
 #include "ui/ZoneTools.h"
 
 #include "core/Log.h"
+#include "io/DistrictFog.h"
 #include "io/MeshOverlay.h"
+#include "io/TrackImport.h"
 #include "nfs/FreeRoam.h"
 #include "nfs/World.h"
 #include "render/Gizmo.h"
@@ -22,6 +24,7 @@
 namespace {
 
 constexpr int kSectionsField = 1;
+constexpr size_t kTrackListRoom = 70;   // the most a zone of a brought-in track may load
 
 std::wstring Widen(const std::string& text) { return std::wstring(text.begin(), text.end()); }
 
@@ -416,12 +419,34 @@ void ZoneTools::GizmoChanged(const Mat4& transform, bool done, bool keep) {
     }
     Status(Format(L"Visibility zone %u reshaped. Reopening the region.", zone.id));
     const int keepZone = selected_, keepVertex = vertex_;
-    if (host_.reopenRegion) host_.reopenRegion();
+    Reopen();
     shown_ = true;
     editing_ = true;
     selected_ = keepZone;
     vertex_ = keepVertex;
     UpdateOverlay();
+}
+
+// The lists and outlines are read back from the region file the game is served
+// when that one exists (tracks or regions brought in): it is made anew first.
+void ZoneTools::Reopen() {
+    nfs::World* world = World();
+    const std::wstring models = host_.modelsFolder ? host_.modelsFolder() : L"";
+    if (world && !world->ServedLayout().empty() && models.size() > 7) {
+        std::wstring message;
+        if (!io::WriteFogToGame(models.substr(0, models.find_last_of(L"\\/")), world->Region(), message))
+            LOG_ERROR("zones: the region file was not written: %S", message.c_str());
+    }
+    if (host_.reopenRegion) host_.reopenRegion();
+}
+
+// A zone as the shipped region file has it: where its records lie there. The
+// open region may have been read from the served file, whose offsets differ.
+const nfs::Preculler& ZoneTools::Shipped(nfs::Preculler& own) const {
+    nfs::World* world = World();
+    if (world->ServedLayout().empty()) return world->Visibility();
+    own.Parse(world->LayoutBytes());
+    return own;
 }
 
 std::vector<u8> ZoneTools::CurrentBytes(u64 offset, u32 length) const {
@@ -441,7 +466,15 @@ bool ZoneTools::WriteOutline(size_t index, const std::vector<Vec3>& ring, std::w
     if (world && world->IsUnderground1()) { error = L"Need for Speed Underground regions are read-only for now: the editor can show and export them, but nothing it writes would reach the game."; return false; }
     const std::wstring folder = host_.modelsFolder ? host_.modelsFolder() : L"";
     if (!world || folder.empty() || index >= world->Visibility().Zones().size()) { error = L"no zone"; return false; }
-    const auto& zone = world->Visibility().Zones()[index];
+    const u32 zoneId = world->Visibility().Zones()[index].id;
+    nfs::Preculler own;
+    const auto& shipped = Shipped(own).Zones();
+    const auto at = std::find_if(shipped.begin(), shipped.end(), [&](const nfs::Preculler::Zone& z) { return z.id == zoneId; });
+    if (at == shipped.end()) {
+        error = L"this zone belongs to a map that was brought in; the editor shapes those by itself";
+        return false;
+    }
+    const nfs::Preculler::Zone& zone = *at;
     std::vector<u8> bytes = CurrentBytes(zone.recordOffset, zone.recordLength);
     u16 points = 0;
     if (bytes.size() >= 4) std::memcpy(&points, bytes.data() + 2, 2);
@@ -488,8 +521,9 @@ bool ZoneTools::FillProperties(PropertiesPanel::View& view) {
     if (!list) return false;
     u64 offset = 0;
     u32 length = 0;
-    world->Visibility().ListRecord(zone.id, offset, length);
-    const size_t capacity = length >= 12 ? (length - 12) / 2 : list->size();
+    nfs::Preculler own;
+    Shipped(own).ListRecord(zone.id, offset, length);
+    const size_t capacity = !world->ServedLayout().empty() && world->BroughtZone(zone.id) ? kTrackListRoom : length >= 12 ? (length - 12) / 2 : list->size();
 
     std::wstring names;
     for (u32 number : *list) {
@@ -560,19 +594,45 @@ bool ZoneTools::ApplyProperties() {
     }
     Status(Format(L"Visibility zone %u now loads %zu sections. Reopening the region.", zone.id, sections.size()));
     const int keep = selected_;
-    if (host_.reopenRegion) host_.reopenRegion();
+    Reopen();
     shown_ = true;
     Select(keep);
     return true;
 }
 
-bool ZoneTools::WriteList(u32 zoneId, const std::vector<u32>& sections, std::wstring& error) {
+bool ZoneTools::WriteList(u32 zoneId, const std::vector<u32>& wanted, std::wstring& error) {
     nfs::World* world = World();
     if (world && world->IsUnderground1()) { error = L"Need for Speed Underground regions are read-only for now: the editor can show and export them, but nothing it writes would reach the game."; return false; }
     const std::wstring folder = host_.modelsFolder ? host_.modelsFolder() : L"";
+    if (!world || folder.empty()) { error = L"no zone"; return false; }
+    if (wanted.empty()) { error = L"a zone must load at least one section"; return false; }
+    if (!world->ServedLayout().empty() && world->BroughtZone(zoneId)) {
+        // A track's zone (io/TrackImport.h): its list is in the track's
+        // description, which the region file is made from.
+        std::vector<io::ImportedTrack> tracks;
+        io::ReadTracks(folder, world->Region(), tracks);
+        for (io::ImportedTrack& track : tracks)
+            for (io::TrackZone& zone : track.zones) {
+                if (zone.id != zoneId) continue;
+                if (wanted.size() > kTrackListRoom) { error = Format(L"room for %u sections only", (u32)kTrackListRoom); return false; }
+                RememberFile(io::TracksPath(folder, world->Region()));
+                zone.list = wanted;
+                if (io::WriteTracks(folder, world->Region(), tracks)) return true;
+                error = L"the span could not be written to the models folder";
+                return false;
+            }
+        error = L"this zone belongs to a region that was brought in; its list cannot be edited";
+        return false;
+    }
+    // What a city zone loads of the maps beside it is not in its own record:
+    // it is added when the region file is made.
+    std::vector<u32> sections;
+    for (u32 number : wanted)
+        if (world->ServedLayout().empty() || !world->Brought(number)) sections.push_back(number);
     u64 offset = 0;
     u32 length = 0;
-    if (!world || folder.empty() || !world->Visibility().ListRecord(zoneId, offset, length) || length < 12) {
+    nfs::Preculler own;
+    if (!Shipped(own).ListRecord(zoneId, offset, length) || length < 12) {
         error = L"the zone's list is not where it should be";
         return false;
     }
@@ -662,11 +722,14 @@ void ZoneTools::Tick(float deltaSeconds) {
         for (const auto& s : world->Table().Sections()) if (s.name == name) return s.number;
         return 0;
     };
-    const int zone = world->Visibility().ZoneAt(276.0f, 495.0f);
+    int zone = world->Visibility().ZoneAt(276.0f, 495.0f);
+    if (zone < 0 && std::strlen(std::getenv("FRS_ZONE_SELFTEST")) > 1) zone = 0;
     if (zone < 0) { LOG_ERROR("zone selftest: no zone at the road FAILED"); stage = 2; return; }
     const u32 id = world->Visibility().Zones()[(size_t)zone].id;
     const std::vector<u32> list = *world->Visibility().ListOf(id);
-    const u32 d24 = numberOf("D24");
+    // FRS_ZONE_SELFTEST=<section> names another one, for regions without D24.
+    const char* other = std::getenv("FRS_ZONE_SELFTEST");
+    const u32 d24 = numberOf(std::strlen(other) > 1 ? other : "D24");
     const bool has = std::find(list.begin(), list.end(), d24) != list.end();
     if (stage == 0) {
         LOG_INFO("zone selftest: zone %u lists %zu sections, D24 %s", id, list.size(), has ? "already in" : "not in");
@@ -684,7 +747,7 @@ void ZoneTools::Tick(float deltaSeconds) {
         spans_.push_back((host_.modelsFolder ? host_.modelsFolder() : L"") + L"\\" + SpanKey(id) + L".frssection");
         stage = 1;
         clock = 0.0f;
-        if (host_.reopenRegion) host_.reopenRegion();
+        Reopen();
         return;
     }
     // stage 1: read back, then revert
@@ -697,7 +760,7 @@ void ZoneTools::Tick(float deltaSeconds) {
     const std::wstring outline = (host_.modelsFolder ? host_.modelsFolder() : L"") + L"\\" + SpanKey(id) + L"-outline.frssection";
     const bool removed = ::DeleteFileW(path.c_str()) != FALSE && ::DeleteFileW(outline.c_str()) != FALSE;
     LOG_INFO("zone selftest: reverted %s; %s", removed ? "ok" : "FAILED", has && removed ? "PASSED" : "FAILED");
-    if (host_.reopenRegion) host_.reopenRegion();
+    Reopen();
 }
 
 void ZoneTools::PopulateTree(SceneTreeBuilder& tree) {
@@ -744,8 +807,12 @@ void ZoneTools::EditRows(std::vector<EditsPanel::ExtraRow>& rows) {
 void ZoneTools::RememberSpan(const std::wstring& key) {
     const std::wstring folder = host_.modelsFolder ? host_.modelsFolder() : L"";
     if (folder.empty()) return;
+    RememberFile(folder + L"\\" + key + L".frssection");
+}
+
+void ZoneTools::RememberFile(const std::wstring& path) {
     UndoStep step;
-    step.path = folder + L"\\" + key + L".frssection";
+    step.path = path;
     std::ifstream in(step.path, std::ios::binary);
     step.existed = in.good();
     if (step.existed) step.bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -775,7 +842,7 @@ bool ZoneTools::UndoLatest() {
     }
     if (!ok) { Status(L"The zone edit could not be undone: its file is not writable."); return false; }
     const bool wasEditing = editing_;
-    if (host_.reopenRegion) host_.reopenRegion();
+    Reopen();
     shown_ = true;
     editing_ = wasEditing;
     selected_ = step.zone;
@@ -872,7 +939,7 @@ void ZoneTools::FitListsToPieces() {
     }
     groupStamp_ = 0;
     const int keep = selected_;
-    if (written && host_.reopenRegion) host_.reopenRegion();
+    if (written) Reopen();
     selected_ = keep;
     UpdateOverlay();
     Status(Format(L"%zu zone list(s) now load the new pieces around them (Ctrl+Z takes it back).", written) +
@@ -885,5 +952,5 @@ void ZoneTools::RevertRows(const std::vector<size_t>& indices) {
         if (i < spans_.size() && ::DeleteFileW(spans_[i].c_str())) ++removed;
     if (!removed) return;
     Status(Format(L"%zu zone list(s) back to the game's own. Reopening the region.", removed));
-    if (host_.reopenRegion) host_.reopenRegion();
+    Reopen();
 }

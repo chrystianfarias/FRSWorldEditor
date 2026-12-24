@@ -212,11 +212,13 @@ void WorldRenderer::BuildInstances(const nfs::World& world) {
         out.clear();
         out.reserve(scenery.instances.size());
 
-        const auto& removed = loaded[i]->removedNatives;
+        // Sorted: with everything removed (Ctrl+A, Del; an empty region) a
+        // search from the start for each would take minutes on a large map.
+        std::vector<std::pair<u32, u32>> removed = loaded[i]->removedNatives;
+        std::sort(removed.begin(), removed.end());
         for (size_t n = 0; n < scenery.instances.size(); ++n) {
             const nfs::SceneryInstance& instance = scenery.instances[n];
-            if (std::find(removed.begin(), removed.end(),
-                          std::make_pair(instance.sceneryNumber, instance.record)) != removed.end())
+            if (std::binary_search(removed.begin(), removed.end(), std::make_pair(instance.sceneryNumber, instance.record)))
                 continue;
             const u32 modelHash = scenery.ModelHash(instance);
             const auto it = modelIndex.find(modelHash);
@@ -936,7 +938,7 @@ void WorldRenderer::Render(const Camera& camera) {
         return;
     }
     for (RenderExtension* extension : extensions_) extension->DrawWithWorld(device, *this);
-    DrawSelection(device);
+    DrawSelection(device, frustum);
     if (showCollision_) DrawCollision(device, collisionVisible);
     collisionDrawn_ = showCollision_ ? collisionVisible : std::vector<size_t>{};
     for (RenderExtension* extension : extensions_) extension->DrawOverlay(device, camera, *this);
@@ -1287,7 +1289,45 @@ bool WorldRenderer::ToggleSelection(const PickResult& selection) {
     return true;
 }
 
-void WorldRenderer::DrawSelection(IDirect3DDevice9* device) {
+size_t WorldRenderer::SelectAll() {
+    ClearSelection();
+    if (!world_ || !showScenery_) return 0;
+    for (size_t i = 0; i < sections_.size() && i < world_->Loaded().size(); ++i) {
+        const SectionRender& section = sections_[i];
+        if (section.alternate && !showAlternate_) continue;
+        // The libraries place nothing in the city: the sky, race barriers.
+        if (!world_->IsWorld() && section.number >= 2400 && section.number < 2700) continue;
+        const std::vector<char>& hiddenHere = HiddenFlags(i);
+        for (size_t k = 0; k < section.instances.size(); ++k) {
+            const GpuInstance& instance = section.instances[k];
+            if (hiddenHere[k] || (instance.native < 0 && instance.placement < 0)) continue;
+            // Deleted and written: its record stays, with nothing to see.
+            const auto& m = instance.transform.m;
+            if (Dot(Vec3{ m[0][0], m[0][1], m[0][2] }, Vec3{ m[0][0], m[0][1], m[0][2] }) == 0.0f) continue;
+            const GpuSection* owner = GpuOf(instance.section);
+            if (!owner || instance.object >= owner->Objects().size()) continue;
+            const GpuObject& object = owner->Objects()[instance.object];
+            if (object.isBackdrop || HiddenModel(object) || HiddenBuilding(object) ||
+                InstanceHolidayHidden(section.number, instance.native, &object))
+                continue;
+            PickResult picked;
+            picked.object        = object.source;
+            picked.transform     = instance.transform;
+            picked.worldBounds   = instance.worldBounds;
+            picked.fromInstance  = true;
+            picked.gpuSection    = instance.section;
+            picked.gpuObject     = instance.object;
+            picked.loadedSection = (u32)i;
+            picked.placement     = instance.placement;
+            picked.native        = instance.native;
+            picked.sectionName   = section.name;
+            selection_.push_back(std::move(picked));
+        }
+    }
+    return selection_.size();
+}
+
+void WorldRenderer::DrawSelection(IDirect3DDevice9* device, const Frustum& frustum) {
     if (selection_.empty()) return;
 
     // The meshes themselves are painted rather than boxed. A box says where an
@@ -1319,7 +1359,16 @@ void WorldRenderer::DrawSelection(IDirect3DDevice9* device) {
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
     device->SetFVF(kWorldVertexFvf);
 
+    // Thousands selected (Ctrl+A): only what is in view is painted, one call
+    // an object as the picture under it, and not without end.
+    const bool many = selection_.size() > 2000;
+    size_t painted = 0;
     for (const PickResult& picked : selection_) {
+        if (many) {
+            if (painted >= 40000) break;
+            if (!picked.worldBounds.Valid() || !frustum.Intersects(picked.worldBounds)) continue;
+            ++painted;
+        }
         const GpuSection* owner = GpuOf((u32)picked.gpuSection);
         if (!owner || picked.gpuObject >= owner->Objects().size()) continue;
 
@@ -1918,8 +1967,13 @@ void WorldRenderer::DrawCollisionSelection(IDirect3DDevice9* device) {
 
 bool WorldRenderer::SelectPlacement(u32 loadedSection, int placement) {
     if (loadedSection >= sections_.size()) return false;
-    for (const GpuInstance& instance : sections_[loadedSection].instances) {
-        if (instance.placement != placement) continue;
+    for (const GpuInstance& instance : sections_[loadedSection].instances)
+        if (instance.placement == placement) return SelectInstance(loadedSection, instance);
+    return false;
+}
+
+bool WorldRenderer::SelectInstance(u32 loadedSection, const GpuInstance& instance) {
+    {
         const GpuSection* owner = GpuOf(instance.section);
         if (!owner || instance.object >= owner->Objects().size()) return false;
 
@@ -1931,19 +1985,26 @@ bool WorldRenderer::SelectPlacement(u32 loadedSection, int placement) {
         picked.gpuSection    = instance.section;
         picked.gpuObject     = instance.object;
         picked.loadedSection = loadedSection;
-        picked.placement     = placement;
+        picked.placement     = instance.placement;
         if (world_ && loadedSection < world_->Loaded().size() && world_->Loaded()[loadedSection]->info)
             picked.sectionName = world_->Loaded()[loadedSection]->info->name;
         SetSelection(picked);
         return true;
     }
-    return false;
 }
 
 void WorldRenderer::SelectPlacements(const std::vector<std::pair<u32, int>>& placements) {
     std::vector<PickResult> chosen;
+    std::unordered_map<u64, const GpuInstance*> at;          // where each is, looked up once
+    std::unordered_set<u32> sections;
     for (const auto& [section, placement] : placements)
-        if (SelectPlacement(section, placement)) chosen.push_back(selection_.front());
+        if (section < sections_.size() && sections.insert(section).second)
+            for (const GpuInstance& instance : sections_[section].instances)
+                if (instance.placement >= 0) at.emplace((u64)section << 32 | (u32)instance.placement, &instance);
+    for (const auto& [section, placement] : placements) {
+        const auto found = at.find((u64)section << 32 | (u32)placement);
+        if (found != at.end() && SelectInstance(section, *found->second)) chosen.push_back(selection_.front());
+    }
     selection_ = std::move(chosen);
     collisionSelection_.clear();
     selectedOwner_ = nullptr; selectedExtra_ = -1;
