@@ -63,6 +63,18 @@
 //    and take a node of this plugin's when the game's 512 are all in use. A
 //    node of ours that is let go joins the game's free list like any other:
 //    nothing rebuilds that list after the game has started.
+//
+// 7. The pool of part 4 when memory is broken up. The game asks for it in one
+//    piece (call 0x5E4E70 at 0x57A63A) and stops itself at 0x44052E when no
+//    piece that large is left, which a pool larger than it shipped with makes
+//    likelier -- mostly on the second region of a session. The largest that
+//    fits is asked for instead, never less than half the shipped size.
+//
+// 8. The end of a section. 0x577C70 walks a loaded section chunk by chunk
+//    until it is at or past the end, so with 4 loose bytes there it takes the
+//    size of a chunk from whatever lies behind the section. Sections written
+//    by the editor up to 0.2.7 may end so; the walk is given the end of the
+//    last whole chunk (call at 0x5DAA7D).
 
 #include "Loader.h"
 
@@ -363,6 +375,69 @@ void InstallSectionTable() {
 
 } // namespace
 
+// ---- 7. the streaming pool in what memory there is
+
+constexpr uintptr_t kPoolCall = 0x57A63A, kMakePool = 0x5E4E70;   // thiscall, one argument: bytes
+constexpr uintptr_t kMainPoolFree = 0x82821C;   // the main memory pool's free pieces: +0 next, +8 size
+constexpr int kLeastPool = 30000 * 1024;
+
+// Whether `size` bytes are to be had in one piece: from what the game's own
+// pool holds free, or from Windows with room for the pool to grow by.
+bool PoolFits(int size) {
+    const uintptr_t head = kMainPoolFree;
+    uintptr_t piece = Peek<uintptr_t>(head);
+    for (int walked = 0; piece && piece != head && walked < 20000; ++walked, piece = Peek<uintptr_t>(piece))
+        if (Peek<int>(piece + 8) > size + 4096) return true;
+    void* tried = ::VirtualAlloc(nullptr, (SIZE_T)size + 0x40000, MEM_RESERVE, PAGE_NOACCESS);
+    if (!tried) return false;
+    ::VirtualFree(tried, 0, MEM_RELEASE);
+    return true;
+}
+
+void __fastcall MakePool(void* streamer, int, int size) {
+    int given = size;
+    while (given - 2048 * 1024 >= kLeastPool && !PoolFits(given)) given -= 2048 * 1024;
+    // The log only afterwards: writing it takes memory, maybe out of that very piece.
+    ((void(__thiscall*)(void*, int))kMakePool)(streamer, given);
+    if (given != size)
+        Log("limits: track streaming pool: %d KiB, the largest piece of memory free (%d KiB were asked for; the 4 GB flag helps)",
+            given / 1024, size / 1024);
+}
+
+// ---- 8. the end of a section
+
+constexpr uintptr_t kLoadCall = 0x5DAA7D, kLoadChunks = 0x577C70;   // cdecl (memory*, size*, flags, entry)
+
+char __cdecl LoadChunks(unsigned char** memory, unsigned* size, int flags, void* entry) {
+    const unsigned char* at = *memory;
+    const unsigned all = *size;
+    unsigned used = 0;
+    while (at && all - used >= 8) {
+        unsigned length;
+        std::memcpy(&length, at + used + 4, 4);
+        if (length > all - used - 8) break;
+        used += 8 + length;
+    }
+    if (at && used < all && all - used < 8) {
+        *size = used;
+        static LONG told = 0;
+        if (::InterlockedExchange(&told, 1) == 0)
+            Log("limits: section ends: %u loose bytes behind a section left out (logged once)", all - used);
+    }
+    return ((char(__cdecl*)(unsigned char**, unsigned*, int, void*))kLoadChunks)(memory, size, flags, entry);
+}
+
+// Points the call at `site` to `to` if it still goes to `from`.
+bool TakeCall(uintptr_t site, uintptr_t from, const void* to, const char* what) {
+    auto* call = (unsigned char*)site;
+    if (::IsBadReadPtr(call, 5) || call[0] != 0xE8 || site + 5 + *(const int*)(call + 1) != from) {
+        Log("limits: %s: the call at 0x%06X is not the expected code; left as it is", what, (unsigned)site);
+        return false;
+    }
+    RedirectCall(call, to);
+    return true;
+}
+
 void InstallLimits() {
     // 4. The streaming pool.
     {
@@ -396,6 +471,13 @@ void InstallLimits() {
             Log("limits: slot pools: [Limits] in FRSWorldLoader.ini raises any of them by name");
         }
     }
+
+    // 7 and 8.
+    if (!Setting(L"Limits", L"PoolFallback", 1)) Log("limits: smaller streaming pool when memory is short: off ([Limits] PoolFallback=0)");
+    else if (TakeCall(kPoolCall, kMakePool, (const void*)&MakePool, "streaming pool fallback"))
+        Log("limits: a smaller streaming pool is taken when the whole one does not fit");
+    if (!Setting(L"Limits", L"SectionEnds", 1)) Log("limits: section ends: off ([Limits] SectionEnds=0)");
+    else if (TakeCall(kLoadCall, kLoadChunks, (const void*)&LoadChunks, "section ends")) Log("limits: section ends: looked after");
 
     // 6. The section table.
     if (!Setting(L"Limits", L"SectionTable", 1)) Log("limits: section table: off ([Limits] SectionTable=0)");

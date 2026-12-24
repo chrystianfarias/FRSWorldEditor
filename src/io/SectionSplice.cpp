@@ -32,6 +32,26 @@ size_t UsedLength(const std::vector<u8>& bytes) {
     return used;
 }
 
+// Makes the filler behind the last chunk one padding chunk that ends exactly
+// where the section does. The game walks a section chunk by chunk to its very
+// end: with plain zeros there it steps 8 bytes at a time, and when 4 are left
+// over it takes the size of a chunk from whatever lies behind the section in
+// memory -- now and then a crash as the section loads (0x43BD50).
+void CloseSection(std::vector<u8>& bytes) {
+    size_t at = 0;
+    while (at + 8 <= bytes.size()) {
+        const size_t next = at + 8 + (size_t)Read32(bytes, at + 4);
+        if (next > bytes.size()) break;
+        at = next;
+    }
+    if (at == bytes.size()) return;
+    const size_t used = UsedLength(bytes);
+    if (bytes.size() - used < 8) bytes.resize((size_t)AlignUp(used + 8, 16), 0);
+    std::fill(bytes.begin() + (std::ptrdiff_t)used, bytes.end(), (u8)0);
+    const u32 size = (u32)(bytes.size() - used - 8);
+    std::memcpy(bytes.data() + used + 4, &size, 4);
+}
+
 } // namespace
 
 std::vector<u8> SpliceSection(ByteSpan section, std::vector<ChunkEdit> edits) {
@@ -73,6 +93,7 @@ std::vector<u8> SpliceSection(ByteSpan section, std::vector<ChunkEdit> edits) {
         out.resize(std::max(UsedLength(out), section.size), 0);
     if (out.size() < section.size) out.resize(section.size, 0);
     out.resize((size_t)AlignUp(out.size(), 16), 0);
+    CloseSection(out);
     return out;
 }
 

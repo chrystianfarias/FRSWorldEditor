@@ -9,6 +9,7 @@
 // sees the roads once they are baked.
 
 #include "ui/RoadsExtension.h"
+#include "nfs/FreeRoam.h"
 #include "nfs/CustomRegions.h"
 
 #include "core/Log.h"
@@ -9361,6 +9362,10 @@ bool RoadsExtension::BakeGroundCollision(size_t& moved) {
     // are taken off the road (below).
     roads::RoadField onRoad;
     onRoad.Build(network_, [](const roads::Segment& seg) { return !seg.profile.OffGround() && !seg.profile.keepGround; });
+    // And across our tunnels: a barrier has no height, so one of a street above
+    // stops the cars below as well. Up there it stands on as a wall.
+    roads::RoadField inTunnel;
+    inTunnel.Build(network_, [](const roads::Segment& seg) { return seg.profile.tunnel; });
     if (ground_.Empty() && !(fitGround_ && !groundField_.Empty()) && cuts.empty() && !bridges &&
         waterField_.Empty() && onRoad.Empty())
         return true;
@@ -9604,7 +9609,7 @@ bool RoadsExtension::BakeGroundCollision(size_t& moved) {
                         continue;
                     }
                 }
-                if ((p.barrier || p.Vertical()) && !onRoad.Empty()) {
+                if ((p.barrier || p.Vertical()) && (!onRoad.Empty() || !inTunnel.Empty())) {
                     // A wall of the game's standing across one of our roads (an
                     // old kerb or road edge the new road was laid over): the
                     // stretches on the road go, the rest stays as it was. A
@@ -9620,7 +9625,9 @@ bool RoadsExtension::BakeGroundCollision(size_t& moved) {
                     const auto onIt = [&](float t) {
                         const Vec3 q = a + (b - a) * t;
                         float z = 0.0f, outside = 0.0f;
-                        if (!onRoad.Query(q.x, q.y, 1.0f, z, outside) || outside > -0.3f) return false;
+                        if ((!onRoad.Query(q.x, q.y, 1.0f, z, outside) || outside > -0.3f) &&
+                            (!inTunnel.Query(q.x, q.y, 1.0f, z, outside) || outside > -0.3f))
+                            return false;
                         return p.barrier || (wallHigh > z + 0.05f && wallLow < z + 1.5f);
                     };
                     const int steps = std::max(2, (int)std::ceil(length / 0.5f));
@@ -9656,6 +9663,22 @@ bool RoadsExtension::BakeGroundCollision(size_t& moved) {
                                 }
                                 replacements.push_back(q);
                             }
+                            if (p.barrier && !inTunnel.Empty())
+                                for (int k = 0; k < steps; ++k) {
+                                    const float t = (k + 0.5f) / steps;
+                                    const Vec3 m = a + (b - a) * t;
+                                    float z = 0.0f, outside = 0.0f, over = 0.0f;
+                                    if (!inTunnel.Query(m.x, m.y, 1.0f, z, outside) || outside > 0.3f) continue;
+                                    if (!nfs::GroundBelow(*world, m.x, m.y, 1e5f, over) || over < z + 4.0f) continue;
+                                    collision::WallOptions wall;
+                                    wall.kind = collision::WallKind::Vertical;
+                                    wall.surface = p.surface;
+                                    wall.height = 3.0f;
+                                    wall.sink = 0.1f;
+                                    Vec3 u = a + (b - a) * ((float)k / steps), v = a + (b - a) * ((float)(k + 1) / steps);
+                                    u.z = v.z = over;
+                                    collision::AppendWall({ u, v }, wall, replacements);
+                                }
                         }
                         continue;
                     }
