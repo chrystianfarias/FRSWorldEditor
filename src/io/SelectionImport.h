@@ -7,6 +7,7 @@
 #include "io/SectionSplice.h"
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,9 @@ bool PlanImport(const nfs::World& world, const std::wstring& objPath, ImportPlan
 // set: a long import (a bake's hundreds of pieces) keeps a progress window
 // answering through it. Whoever sets it clears it.
 std::function<void(size_t, size_t)>& ImportProgress();
+// Sections to build new objects in, by the object's name, where the place they
+// stand on does not say it (a tunnel seen from two areas, one copy for each).
+std::map<std::string, u32>& ImportSections();
 
 // Writes the plan as overlay files under `gameFolder`\models.
 bool ApplyImport(const ImportPlan& plan, const std::wstring& gameFolder,

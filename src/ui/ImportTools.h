@@ -43,6 +43,12 @@ public:
     ~ImportTools() override;
 
     static constexpr int kImportCommand = 45401, kBakeCommand = 45402, kRevertCommand = 45403;
+    // The airport beside the city's with its tunnel, which ui/RoadsExtension
+    // makes. All of it is one step to Ctrl+Z: Begin keeps the world's files as
+    // they are and sets TunnelReady when it could, Tunnel makes the tunnel and
+    // closes the step, Cancel forgets it.
+    static constexpr int kTunnelCommand = 45404, kTunnelBeginCommand = 45405, kTunnelCancelCommand = 45406;
+    static bool& TunnelReady() { static bool ready = false; return ready; }
 
     // ---- EditorExtension
     void OnCreate() override;
@@ -102,6 +108,7 @@ private:
     void RefreshPreviews();
     // The list written as it is, nothing baked: where the imports are shown.
     void SaveShown();
+    void Import(const std::wstring& source, bool tunnel);
     void Bake(int index);           // the import written into the game where it is shown
     void Remember();
     void ChooseSources();
@@ -124,5 +131,7 @@ private:
     bool asking_ = false;             // the Import Region window
     std::vector<std::wstring> sources_;
     int source_ = 0;
+    bool airport_ = false;            // L4RG beside the city's airport, with a tunnel to it
+    bool tunnelDue_ = false;          // once the region is open again
     std::wstring askMessage_;
 };

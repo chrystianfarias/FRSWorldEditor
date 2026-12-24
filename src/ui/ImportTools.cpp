@@ -2,6 +2,7 @@
 
 #include "core/Log.h"
 #include "io/DistrictFog.h"
+#include "io/GateAuto.h"
 #include "nfs/CustomRegions.h"
 #include "nfs/World.h"
 #include "render/WorldRenderer.h"
@@ -152,51 +153,91 @@ void ImportTools::DrawHud(float, float, float, float) {
     ImGui::TextWrapped("Brings a whole region of the game into this one: its scenery, ground and collision, as "
                        "sections of its own. It goes to the free place that leaves the most room to what is "
                        "here; then select it in the Explorer (Imported regions) and move or turn it with the "
-                       "gizmo.");
+                       "gizmo. World > Travel Gates makes a gate to each place in it, to drive there from the city's "
+                       "streets with no loading screen.");
     ImGui::Spacing();
     ImGui::TextWrapped("The game's collision reaches 4096 m from the middle of the map: moved past that, a region "
                        "is still drawn, but the part outside has no collision (its outline turns orange).");
     ImGui::Spacing();
     if (!sources_.empty()) {
-        ImGui::SetNextItemWidth(160);
-        if (ImGui::BeginCombo("Region", Narrow(sources_[(size_t)source_]).c_str())) {
+        const auto name = [](const std::wstring& region) {
+            const std::string title = io::RegionTitle(region);
+            return title.empty() ? Narrow(region) : Narrow(region) + "  -  " + title;
+        };
+        ImGui::SetNextItemWidth(330);
+        if (ImGui::BeginCombo("Region", name(sources_[(size_t)source_]).c_str())) {
             for (size_t i = 0; i < sources_.size(); ++i)
-                if (ImGui::Selectable(Narrow(sources_[i]).c_str(), (int)i == source_)) source_ = (int)i;
+                if (ImGui::Selectable(name(sources_[i]).c_str(), (int)i == source_)) source_ = (int)i;
             ImGui::EndCombo();
         }
     }
+    const bool atAirport = !sources_.empty() && World() && World()->Region() == L"L4RA" && sources_[(size_t)source_] == L"L4RG";
+    if (atAirport) {
+        ImGui::Checkbox("Beside the city's airport, with a tunnel to it", &airport_);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("The runways go behind the terminal. The tunnel starts at the ring road round the airport. It asks before "
+                            "anything is changed.");
+        ImGui::PopTextWrapPos();
+    }
     if (!askMessage_.empty()) ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", Narrow(askMessage_).c_str());
     ImGui::Spacing();
-    if (!sources_.empty() && ImGui::Button("Import", ImVec2(100, 0))) {
-        nfs::World* world = World();
-        const std::wstring source = sources_[(size_t)source_];
-        ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
-        const io::RegionImport made = world ? io::SuggestImport(Game(), world->Region(), source) : io::RegionImport{};
-        if (!world) {
-            asking_ = false;
-        } else if (made.firstLetter == 0) {
-            askMessage_ = L"Could not read the sections of " + source + L" or " + world->Region() + L" (see the log).";
-        } else if (!io::InsideCollisionRange(io::SectionCentres(Game(), source), made)) {
-            askMessage_ = source + L" does not fit anywhere inside the collision range.";
-        } else {
-            std::vector<io::RegionImport> next;
-            for (const Entry& e : entries_) next.push_back(e.import);
-            next.push_back(made);
-            Remember();
-            std::wstring why;
-            if (Apply(next, why)) {
-                asking_ = false;
-                selectAfterReopen_ = (int)next.size() - 1;
-            } else {
-                undo_.pop_back();
-                askMessage_ = why;
-            }
-        }
-    }
+    if (!sources_.empty() && ImGui::Button("Import", ImVec2(100, 0))) Import(sources_[(size_t)source_], atAirport && airport_);
     ImGui::SameLine();
     if (ImGui::Button("Cancel", ImVec2(100, 0))) asking_ = false;
     ImGui::End();
     if (!open) asking_ = false;
+}
+
+void ImportTools::Import(const std::wstring& source, bool tunnel) {
+    if (tunnel) {
+        if (::MessageBoxW(host_.window,
+                          L"This brings the airport speedway (L4RG) into Bayview and makes a tunnel to it. In one go it:\n\n"
+                          L"  -  takes the fences, lamps, signs and trees standing in the tunnel's way out of the city;\n"
+                          L"  -  adds the tunnel to your roads;\n"
+                          L"  -  bakes all of your roads and terrain into the game, also those you have not baked yet.\n\n"
+                          L"It takes a minute or two. Ctrl+Z afterwards takes all of it back in one step. Go on?",
+                          L"FRS World Editor - Import Region", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES)
+            return;
+        // Asked before the files are kept, so that a save is in what is kept.
+        if (host_.confirmUnsaved && !host_.confirmUnsaved()) return;
+        ImportTools::TunnelReady() = false;
+        ::SendMessageW(host_.window, WM_COMMAND, MAKEWPARAM(kTunnelBeginCommand, 0), 0);
+        if (!TunnelReady()) {
+            askMessage_ = L"The world's files could not be copied for Ctrl+Z, so nothing was changed (see the log).";
+            return;
+        }
+    }
+    nfs::World* world = World();
+    ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
+    const io::RegionImport made = !world ? io::RegionImport{}
+                                  : tunnel ? io::AirportPlace(Game(), world->Region())
+                                           : io::SuggestImport(Game(), world->Region(), source);
+    if (!world) {
+        asking_ = false;
+    } else if (made.firstLetter == 0) {
+        askMessage_ = L"Could not read the sections of " + source + L" or " + world->Region() + L" (see the log).";
+    } else if (!io::InsideCollisionRange(io::SectionCentres(Game(), source), made)) {
+        askMessage_ = source + L" does not fit anywhere inside the collision range.";
+    } else {
+        std::vector<io::RegionImport> next;
+        for (const Entry& e : entries_) next.push_back(e.import);
+        next.push_back(made);
+        Remember();
+        std::wstring why;
+        if (Apply(next, why)) {
+            asking_ = false;
+            selectAfterReopen_ = (int)next.size() - 1;
+            if (tunnel) {
+                if (!io::LinkAirport(Game(), world->Region(), made)) LOG_WARN("import: the tunnel's gate was not written");
+                undo_.pop_back();                  // part of the tunnel's one step
+                tunnelDue_ = true;
+            }
+        } else {
+            undo_.pop_back();
+            askMessage_ = why;
+        }
+    }
+    if (tunnel && !tunnelDue_) ::SendMessageW(host_.window, WM_COMMAND, MAKEWPARAM(kTunnelCancelCommand, 0), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -252,6 +293,10 @@ void ImportTools::Tick(float) {
         nfs::World* world = World();
         if (world && host_.reopenRegion) host_.reopenRegion(world->Region());
         return;
+    }
+    if (tunnelDue_ && World() && !reopenDue_) {
+        tunnelDue_ = false;
+        ::PostMessageW(host_.window, WM_COMMAND, MAKEWPARAM(kTunnelCommand, 0), 0);
     }
     if (selectAfterReopen_ >= 0 && (size_t)selectAfterReopen_ < entries_.size()) {
         Select(selectAfterReopen_);

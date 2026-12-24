@@ -881,6 +881,11 @@ bool BuildAddedModel(const nfs::World& world, const std::wstring& objPath, const
 
 } // namespace
 
+std::map<std::string, u32>& ImportSections() {
+    static std::map<std::string, u32> sections;
+    return sections;
+}
+
 std::function<void(size_t, size_t)>& ImportProgress() {
     static std::function<void(size_t, size_t)> progress;
     return progress;
@@ -941,7 +946,11 @@ bool CreateNewObject(const nfs::World& world, const std::wstring& objPath,
     std::vector<Vec3> along;
     const size_t step = std::max<size_t>(1, source->positions.size() / 48);
     for (size_t k = 0; k < source->positions.size(); k += step) along.push_back(FromBlender(source->positions[k]) + origin);
-    size_t target = world.SectionForPlacementAlong(along);
+    size_t target = SIZE_MAX;
+    if (const auto asked = ImportSections().find(objectName); asked != ImportSections().end())
+        for (size_t k = 0; k < world.Loaded().size(); ++k)
+            if (world.Loaded()[k]->info && world.Loaded()[k]->info->number == asked->second) target = k;
+    if (target == SIZE_MAX) target = world.SectionForPlacementAlong(along);
     if (target == SIZE_MAX) {
         target = world.SectionForPlacement(pivot);
         LOG_WARN("import: %s crosses visibility zones that share no section; it may vanish in part of them",

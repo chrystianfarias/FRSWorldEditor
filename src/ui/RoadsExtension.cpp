@@ -9,6 +9,8 @@
 // sees the roads once they are baked.
 
 #include "ui/RoadsExtension.h"
+#include "ui/ImportTools.h"
+#include "io/GateAuto.h"
 #include "nfs/FreeRoam.h"
 #include "nfs/CustomRegions.h"
 
@@ -38,6 +40,7 @@
 #include "ui/CollisionTools.h"
 #include "ui/EditorExtension.h"
 #include "ui/MainWindow.h"
+#include "ui/GateTools.h"
 #include "ui/Resource.h"
 #include "ui/UndoRegistry.h"
 #include "ui/Viewport.h"
@@ -85,6 +88,7 @@ struct RoadsAccess {
     void ImportObj(const std::wstring& path, const Vec3& origin) const { w.ImportObj(path, true, &origin); }
     void ImportEdited(const std::wstring& path) const { w.ImportObj(path, true, nullptr); }
     CollisionTools* Collision() const { return w.collisionTools_; }
+    GateTools* Gates() const { return w.gateTools_; }
     bool SaveEdits() const { return w.SavePlacements(); }
     ModelThumbnails& Thumbnails() const { return w.thumbnails_; }
     void ShowLibraryShelf(const std::wstring& group) const {
@@ -803,6 +807,26 @@ public:
             case ID_ROAD_DELETE:       DeleteSelection(); return true;
             case ID_ROAD_AUTO_HEADING: AutoHeading(); return true;
             case ID_ROAD_BAKE:         Bake(); return true;
+            case ImportTools::kTunnelBeginCommand:
+                airportFrom_ = undo::NextStamp();
+                airport_ = std::make_unique<DiskStep>(this, L"bring in the airport and its tunnel");
+                ImportTools::TunnelReady() = airport_->armed;
+                if (!airport_->armed) airport_.reset();
+                return true;
+            case ImportTools::kTunnelCancelCommand:
+                if (airport_) { DropBackup(airport_->before); airport_->armed = false; airport_.reset(); }
+                return true;
+            case ImportTools::kTunnelCommand:
+                MakeAirportTunnel();
+                // The steps it is made of go: the one kept from before the import takes all back.
+                for (size_t k = undo_.size(); airport_ && k-- > 0;)
+                    if (undo_[k].stamp > airportFrom_) {
+                        DropBackup(undo_[k]);
+                        undo_.erase(undo_.begin() + (std::ptrdiff_t)k);
+                    }
+                if (airport_ && app_.Gates()) app_.Gates()->ForgetSince(airportFrom_);
+                airport_.reset();
+                return true;
             case ID_ROAD_UNBAKE:       Unbake(); return true;
             case ID_ROAD_WORLD_TEXTURES:
                 if (app_.World() && app_.World()->IsWorld()) {
@@ -7168,6 +7192,7 @@ private:
     bool BakeGroundCollision(size_t& moved);
     bool BakeGroundModels(size_t& moved, std::wstring& error);
 
+    void MakeAirportTunnel();
     void Bake();
     void Unbake();
     void BakeWorld();
@@ -7681,6 +7706,8 @@ private:
     nfs::NfswNativeRoads nativeRoads_;
     bool nativeRoadsValid_ = false;
     std::vector<UndoState> undo_;
+    std::unique_ptr<DiskStep> airport_;   // the airport being brought in, until its tunnel is made
+    u64 airportFrom_ = 0;
     UndoState settled_;
     bool historyReady_ = false;
     std::wstring historyRegion_;
@@ -10187,6 +10214,107 @@ void RoadsExtension::Unbake() {
                     L"is kept in the editor (Ctrl+Z puts them back)", removed, collisionRemoved));
 }
 
+// The way from the ring road to the airport brought in behind the terminal
+// (io/GateAuto.h): an open stretch over the service yard, the tunnel, and a
+// few metres onto the taxiway; what stands in the way is taken out, and all
+// of it goes into the game at once.
+void RoadsExtension::MakeAirportTunnel() {
+    nfs::World* world = app_.World();
+    if (!world || world->Region() != L"L4RA") return;
+    std::vector<io::RegionImport> imports;
+    io::ReadImports(app_.ModelsFolder(), world->Region(), imports);
+    const auto import = std::find_if(imports.begin(), imports.end(), io::AtAirport);
+    if (import == imports.end()) { app_.Status(L"The airport is not beside the city's: no tunnel made."); return; }
+    Vec3 way[io::kAirportTunnelPoints];
+    io::AirportTunnel(*import, way);
+    const auto nodeAt = [&](const Vec3& p) {
+        for (const roads::Node& n : network_.Nodes())
+            if (Length(n.position - p) < 2.0f) return n.id;
+        return 0u;
+    };
+    if (!nodeAt(way[2])) {
+        roads::RoadProfile tunnel = PresetProfile(6);
+        tunnel.lanesForward = tunnel.lanesBackward = 1;
+        tunnel.sidewalkWidth = 0.0f;
+        tunnel.laneWidth = 4.2f;
+        tunnel.traffic = false;             // the game's traffic has nowhere to go there
+        tunnel.gps = false;
+        tunnel.groundAuto = false;
+        roads::RoadProfile open = tunnel;
+        open.tunnel = false;
+        open.wallLeft = open.wallRight = false;
+        u32 ids[io::kAirportTunnelPoints];
+        for (int k = 0; k < io::kAirportTunnelPoints; ++k) ids[k] = network_.AddNode(way[k]);
+        for (int k = 0; k + 1 < io::kAirportTunnelPoints; ++k) {
+            // The yard beside the way is only scenery, a car would fall through
+            // it: a wall on each side, the right one from where the ring road ends.
+            roads::RoadProfile p = k == 2 ? tunnel : open;
+            if (k < 2) p.wallLeft = true;
+            if (k == 1) p.wallRight = true;
+            if (k == 3) { p.lanesForward = p.lanesBackward = 2; p.taperLength = 1.0f; }   // wide, between the taxiway's barriers
+            roads::Segment* s = network_.AddSegment(ids[k], ids[k + 1], p);
+            if (!s) continue;
+            if (k != 2) { s->shape = 1; continue; }
+            s->shape = 2;                   // out and in straight, the bend under the terminal
+            s->dirA = 0.0f;
+            s->dirB = 180.0f;
+            s->handleA = s->handleB = 240.0f;
+        }
+        // The ring road's edge and its low wall, across the open stretch.
+        roads::GameCut mouth;
+        mouth.node = ids[1];
+        mouth.forward = HorizontalDirection(way[2] - way[0]);
+        mouth.centre = (way[0] + way[2]) * 0.5f;
+        mouth.halfLength = Length(way[2] - way[0]) * 0.5f - 0.3f;
+        mouth.halfWidth = open.HalfRoad() - 0.1f;
+        network_.AddCut(mouth);
+        Changed(true);
+    }
+    // What stands where the road goes: fences, lamps, bushes -- not the ground or the buildings.
+    size_t taken = 0;
+    for (const roads::Segment& s : network_.Segments()) {
+        const roads::Node* a = network_.FindNode(s.a);
+        bool ours = false;
+        for (const Vec3& p : way) ours |= a && Length(a->position - p) < 2.0f;
+        if (!ours) continue;
+        const roads::Curve curve = network_.CurveOf(s);
+        const float half = s.profile.Edge(1) + 0.6f, height = 6.0f;
+        for (size_t k = 0; k < world->Loaded().size(); ++k) {
+            nfs::LoadedSection* section = world->MutableLoaded(k);
+            if (!section || !section->info || world->IsLibrary(*section)) continue;
+            for (const nfs::SceneryInstance& instance : section->scenery.instances) {
+                const nfs::SolidObject* model = world->FindModel(section->scenery.ModelHash(instance));
+                const Aabb& b = instance.worldBounds;
+                if (!model || !b.Valid()) continue;
+                const float size = model->name.rfind("XT_", 0) == 0 ? 130.0f : 40.0f;       // rows of trees are long
+                if (b.max.x - b.min.x > size || b.max.y - b.min.y > size) continue;
+                if (model->name.rfind("XO_", 0) != 0 && model->name.rfind("XW_", 0) != 0 && model->name.rfind("XT_", 0) != 0 &&
+                    model->name.rfind("XS_", 0) != 0) continue;
+                bool hit = false;
+                for (int i = 0; i <= 120 && !hit; ++i) {
+                    const Vec3 p = curve.At(i / 120.0f);
+                    hit = p.x > b.min.x - half && p.x < b.max.x + half && p.y > b.min.y - half && p.y < b.max.y + half &&
+                          b.max.z > p.z + 0.1f && b.min.z < p.z + height;
+                }
+                if (!hit) continue;
+                const auto key = std::make_pair(instance.sceneryNumber, instance.record);
+                if (std::find(section->removedNatives.begin(), section->removedNatives.end(), key) != section->removedNatives.end()) continue;
+                section->removedNatives.push_back(key);
+                section->placementsChanged = true;
+                ++taken;
+                LOG_INFO("roads: %s of section %u taken out at (%.0f, %.0f)", model->name.c_str(), section->info->number, (b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f);
+            }
+        }
+    }
+    LOG_INFO("roads: airport tunnel, %zu objects of the game out of its way", taken);
+    if (taken && !app_.SaveEdits()) {
+        app_.Message(L"What stands in the tunnel's way could not be taken out, so it was not baked. The log has why; Ctrl+Z takes the airport back out.",
+                     MB_ICONWARNING);
+        return;
+    }
+    Bake();
+}
+
 void RoadsExtension::Bake() {
     if (demoActive_) {
         app_.Message(L"A demo is shown (FRS_CITY_DEMO): it is never baked into the game. Restart the editor "
@@ -10325,7 +10453,49 @@ void RoadsExtension::Bake() {
         };
         std::vector<roads::MeshPiece> fitted;
         std::vector<std::pair<roads::MeshPiece, int>> todo;
-        for (roads::MeshPiece& piece : pieces) todo.push_back({ std::move(piece), 0 });
+        // A tunnel to a region brought in (a travel gate marked `through`) runs
+        // from the city's visibility into the region's, which share nothing: it
+        // is made twice, once for each, so all of it is seen from either.
+        ImportSections().clear();
+        const nfs::GateFile gates = nfs::ReadGates(app_.GameFolder(), region);
+        const nfs::World& city = *app_.World();
+        std::map<u32, std::pair<u32, u32>> twice;               // segment -> the two sections
+        for (const nfs::Gate& gate : gates.gates) {
+            if (!gate.through) continue;
+            for (const roads::Segment& s : network_.Segments()) {
+                const roads::Node *a = network_.FindNode(s.a), *b = network_.FindNode(s.b);
+                if (!a || !b || !s.profile.tunnel) continue;
+                if (!(Length(a->position - gate.a.at) < 3.0f && Length(b->position - gate.b.at) < 3.0f) &&
+                    !(Length(b->position - gate.a.at) < 3.0f && Length(a->position - gate.b.at) < 3.0f)) continue;
+                std::vector<Vec3> side[2];
+                const roads::Curve curve = network_.CurveOf(s);
+                for (int k = 0; k <= 60; ++k) {
+                    const Vec3 p = curve.At(k / 60.0f);
+                    const int zone = city.Visibility().ZoneAt(p.x, p.y);
+                    if (zone >= 0) side[city.Visibility().Zones()[(size_t)zone].id >= 2700].push_back(p);
+                }
+                u32 number[2] = {};
+                for (int k = 0; k < 2; ++k) {
+                    const size_t at = side[k].empty() ? SIZE_MAX : city.SectionForPlacementAlong(side[k]);
+                    if (at != SIZE_MAX && city.Loaded()[at]->info) number[k] = city.Loaded()[at]->info->number;
+                }
+                LOG_INFO("roads: tunnel %u made for sections %u and %u (%zu and %zu points)", s.id, number[0], number[1], side[0].size(), side[1].size());
+                if (number[0] && number[1]) twice[s.id] = { number[0], number[1] };
+            }
+        }
+        for (roads::MeshPiece& piece : pieces) {
+            const auto both = twice.find(piece.segment);
+            if (both == twice.end() || !piece.segment || piece.VertexCount() == 0) { todo.push_back({ std::move(piece), 0 }); continue; }
+            roads::MeshPiece copy;
+            copy.name = piece.name + "Z";
+            copy.segment = piece.segment;
+            copy.node = piece.node;
+            copy.groups = piece.groups;
+            ImportSections()[piece.name] = both->second.first;
+            ImportSections()[copy.name] = both->second.second;
+            fitted.push_back(std::move(piece));
+            fitted.push_back(std::move(copy));
+        }
         size_t cuts = 0;
         while (!todo.empty()) {
             auto [piece, depth] = std::move(todo.back());
@@ -10379,6 +10549,7 @@ void RoadsExtension::Bake() {
     ImportProgress() = [&progress](size_t done, size_t) { if (done % 4 == 0) progress.Pump(); };
     app_.ImportObj(obj, origin);
     ImportProgress() = nullptr;
+    ImportSections().clear();
 
     size_t baked = 0;
     if (nfs::World* reloaded = app_.World())
