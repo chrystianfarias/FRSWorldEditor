@@ -186,6 +186,9 @@ void LoadEdits() {
 
     do {
         const std::wstring path = folder + L"\\" + found.cFileName;
+        // A section as it was before its first edit, kept by an early build of
+        // the editor under a name this looks for: not an edit.
+        if (path.size() > 8 && ::lstrcmpiW(path.c_str() + path.size() - 8, L".frsbase") == 0) continue;
 
         FILE* file = nullptr;
         if (::_wfopen_s(&file, path.c_str(), L"rb") != 0 || !file) continue;

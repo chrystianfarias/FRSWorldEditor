@@ -282,10 +282,26 @@ namespace {
 
 // The city's zones of a Paths file (0x3414A: resets, shops, race starts,
 // tunnels) where maps now lie in an empty region: a car under one's height
-// would be put back, or a shop would open in the middle of a map. Their type
-// becomes 0, which nothing acts on -- and what it was in the shipped file again
-// once no map is there. Zones the editor added are not in the shipped file and
+// would be put back, or a shop would open in the middle of a map. They are
+// moved far off the map (AwayZone), and stand where the shipped file has them
+// again once no map is there. Their type stays: the game keeps the records in
+// ranges by type and goes on from the last one it found by that one's type, so
+// a record of type 0 among the others made it find the same one for ever -- the
+// game stood still as a car drove there (0x4711A7). Zones the editor added are not in the shipped file and
 // stay as they are, like the traffic's and the neighbourhoods'.
+void AwayZone(std::vector<u8>& record) {
+    constexpr float kAway = 65536.0f;
+    const auto shift = [&](size_t at) {
+        float v;
+        std::memcpy(&v, record.data() + at, 4);
+        v += kAway;
+        std::memcpy(record.data() + at, &v, 4);
+    };
+    for (size_t at : { 0x04, 0x08, 0x20, 0x24, 0x28, 0x2C }) shift(at);         // the centre and the box
+    const size_t corners = Get16(record.data() + 0x40);
+    for (size_t k = 0; k < corners * 2 && 0x44 + k * 4 + 4 <= record.size(); ++k) shift(0x44 + k * 4);
+}
+
 void QuietCityZones(std::vector<u8>& paths, const std::vector<u8>& shipped, const std::vector<ImportedTrack>& maps) {
     constexpr u32 kRoot = 0x80034147, kZones = 0x0003414A;
     constexpr size_t kHeader = 0x44;
@@ -313,13 +329,20 @@ void QuietCityZones(std::vector<u8>& paths, const std::vector<u8>& shipped, cons
     };
     const auto original = records(shipped);
     for (const auto& [at, size] : records(paths)) {
-        const auto same = std::find_if(original.begin(), original.end(), [&, at = at, size = size](const auto& o) {
-            return o.second == size && std::memcmp(shipped.data() + o.first + 4, paths.data() + at + 4, size - 4) == 0;
-        });
-        if (same == original.end()) continue;
-        u32 type = Get32(shipped.data() + same->first);
+        std::vector<u8> as, away;                               // the shipped one, and the same moved off
+        for (const auto& o : original) {
+            if (o.second != size) continue;
+            as.assign(shipped.begin() + (ptrdiff_t)o.first, shipped.begin() + (ptrdiff_t)(o.first + size));
+            away = as;
+            AwayZone(away);
+            const u8* now = paths.data() + at + 4;              // past the type: an older editor made it 0
+            if (std::memcmp(as.data() + 4, now, size - 4) == 0 || std::memcmp(away.data() + 4, now, size - 4) == 0) break;
+            as.clear();
+        }
+        if (as.empty()) continue;
+        const u32 type = Get32(as.data());
         float box[4];                                           // low x, y, high x, y
-        std::memcpy(box, paths.data() + at + 0x20, 16);
+        std::memcpy(box, as.data() + 0x20, 16);
         bool under = false;
         if (type != 0x10 && type != 0x11)
             for (const ImportedTrack& map : maps)
@@ -331,8 +354,7 @@ void QuietCityZones(std::vector<u8>& paths, const std::vector<u8>& shipped, cons
                     }
                     under |= box[0] < x1 && x0 < box[2] && box[1] < y1 && y0 < box[3];
                 }
-        if (under) type = 0;
-        std::memcpy(paths.data() + at, &type, 4);
+        std::memcpy(paths.data() + at, under ? away.data() : as.data(), size);
     }
 }
 

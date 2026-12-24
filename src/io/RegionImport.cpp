@@ -536,7 +536,7 @@ bool RemoveImportSpans(const std::wstring& gameFolder, const std::wstring& targe
                 ++removed;
                 // What an edit kept of it as it was goes with it.
                 const size_t tail = span.path.rfind(L"-stream.frssection");
-                if (tail != std::wstring::npos) ::DeleteFileW((span.path.substr(0, tail) + L"-base.frsbase").c_str());
+                if (tail != std::wstring::npos) ::DeleteFileW((span.path.substr(0, tail) + L"-base.original").c_str());
             }
     }
     LOG_INFO("import: %zu spans of %S taken out", removed, import.source.c_str());

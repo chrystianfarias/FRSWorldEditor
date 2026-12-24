@@ -1758,7 +1758,9 @@ ground made for it"): the same alias, with none of the source's city.
 Assetto Corsa maps brought into it (`io/TrackImport`). The maps are in its region
 file as in any other's; besides, city zones a map lies over are drawn together to
 a point where they stand (their numbers stay), the city's `0x3414A` zones under a
-map get type 0 in the region's Paths files, and the start markers of the template
+map are moved 65536 m off it in the region's Paths files (their type stays: the
+records are kept in ranges by type, and `0x5D9C70` goes on from the last one
+found by that one's type, so a type changed in place loops for ever [code]), and the start markers of the template
 track and of the region's own stand on the first map's road. Tested on made-up
 files with `--track-selftest`, not in the game.
 

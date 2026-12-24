@@ -298,7 +298,7 @@ size_t WriteSectionSpans(const std::vector<SectionSpan>& spans,
         const u32 number = span.layoutFile ? 0 : BroughtNumber(span.key, region);
         if (!number) continue;
         const std::wstring now = modelsFolder + L"\\" + span.key + L".frssection";
-        const std::wstring base = modelsFolder + L"\\" + region + L"-" + std::to_wstring(number) + L"-base.frsbase";
+        const std::wstring base = modelsFolder + L"\\" + region + L"-" + std::to_wstring(number) + L"-base.original";
         if (::GetFileAttributesW(now.c_str()) == INVALID_FILE_ATTRIBUTES) continue;   // being brought in now
         brought = true;
         if (::GetFileAttributesW(base.c_str()) == INVALID_FILE_ATTRIBUTES && !::CopyFileW(now.c_str(), base.c_str(), TRUE)) {

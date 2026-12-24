@@ -1113,6 +1113,24 @@ const LoadedSection* World::LoadSection(const Section& section) {
     return loaded_.back().get();
 }
 
+void World::SetOverlayFolder(const std::wstring& folder) {
+    overlayFolder_ = folder;
+    // What was kept of a section before its first edit was named *.frsbase
+    // once: the loader takes every *.frs* for an edit, and gave the game the
+    // section as it was wherever the edit had not changed its size.
+    WIN32_FIND_DATAW found{};
+    HANDLE find = ::FindFirstFileW((folder + L"\\*-base.frsbase").c_str(), &found);
+    if (find == INVALID_HANDLE_VALUE) return;
+    size_t renamed = 0;
+    do {
+        // One that is there under the new name already is the older, and stays.
+        const std::wstring from = folder + L"\\" + found.cFileName;
+        renamed += ::MoveFileW(from.c_str(), (from.substr(0, from.size() - 7) + L"original").c_str()) != 0;
+    } while (::FindNextFileW(find, &found));
+    ::FindClose(find);
+    LOG_INFO("%zu kept sections renamed, out of the loader's sight", renamed);
+}
+
 ByteSpan World::ShippedSection(const Section& section) const {
     if (!Brought(section.number) || IsWorld() || IsUnderground1()) {
         if (section.originalStreamOffset + (u64)section.originalStreamSize > stream_.Size()) return {};
@@ -1121,7 +1139,7 @@ ByteSpan World::ShippedSection(const Section& section) const {
     auto found = importBases_.find(section.number);
     if (found == importBases_.end()) {
         std::vector<u8> bytes;
-        const std::wstring path = overlayFolder_ + L"\\" + region_ + L"-" + std::to_wstring(section.number) + L"-base.frsbase";
+        const std::wstring path = overlayFolder_ + L"\\" + region_ + L"-" + std::to_wstring(section.number) + L"-base.original";
         if (::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES && ReadWholeFile(path, bytes) &&
             bytes.size() > sizeof(SpanOverlayHeader))
             bytes.erase(bytes.begin(), bytes.begin() + sizeof(SpanOverlayHeader));   // a copy of its span file

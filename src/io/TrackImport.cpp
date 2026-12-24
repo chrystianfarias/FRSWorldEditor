@@ -1943,7 +1943,7 @@ std::vector<std::wstring> SectionFiles(const std::wstring& region, const std::ve
     std::vector<std::wstring> out;
     for (u32 n : numbers) {
         out.push_back(SpanKey(region, n) + L".frssection");
-        out.push_back(region + L"-" + std::to_wstring(n) + L"-base.frsbase");
+        out.push_back(region + L"-" + std::to_wstring(n) + L"-base.original");
     }
     return out;
 }

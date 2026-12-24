@@ -136,7 +136,7 @@ public:
     // Where the edited meshes live, usually <game>\models. Set it before
     // opening: overlays are applied as each section is parsed, so the editor
     // shows the same geometry the game will be handed.
-    void SetOverlayFolder(const std::wstring& folder) { overlayFolder_ = folder; }
+    void SetOverlayFolder(const std::wstring& folder);
     const std::wstring& OverlayFolder() const { return overlayFolder_; }
 
     size_t OverlayCount() const { return overlays_.size(); }
@@ -184,7 +184,7 @@ public:
     // The section as it stood before anyone edited it, which every edit is
     // measured against: the shipped bytes; or, for a section the editor
     // brought in (numbers past the game's, io/TrackImport.h, io/RegionImport.h),
-    // what was brought in -- kept as <REGION>-<number>-base.frsbase from its
+    // what was brought in -- kept as <REGION>-<number>-base.original from its
     // first edit on, the section itself until then. Empty when there is none.
     ByteSpan ShippedSection(const Section& section) const;
 
