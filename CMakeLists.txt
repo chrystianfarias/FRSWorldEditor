@@ -39,6 +39,8 @@ add_executable(FRSWorldEditor WIN32
     src/io/DistrictFog.cpp
     src/io/RegionCreate.cpp
     src/io/RegionImport.cpp
+    src/io/GateAuto.cpp
+    src/nfs/Gates.cpp
     src/io/Kn5.cpp
     src/io/ImageDecode.cpp
     src/io/TrackImport.cpp
@@ -96,6 +98,7 @@ add_executable(FRSWorldEditor WIN32
     src/ui/ImportTools.cpp
     src/ui/TrackTools.cpp
     src/ui/SpawnTools.cpp
+    src/ui/GateTools.cpp
     src/ui/MinimapTools.cpp
     src/terrain/Procedural.cpp
     src/ui/ReferenceImages.cpp

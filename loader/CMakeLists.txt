@@ -17,6 +17,7 @@ add_library(FRSWorldLoader SHARED
     src/Markers.cpp
     src/Tracks.cpp
     src/Limits.cpp
+    src/Gates.cpp
     src/Recorder.cpp
     src/RouteProbe.cpp
     src/Version.rc
@@ -42,6 +43,8 @@ if(MSVC)
     # install beside it.
     set_property(TARGET FRSWorldLoader PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
+
+target_link_libraries(FRSWorldLoader PRIVATE gdi32)
 
 # The ASI loader looks for .asi, which is just a renamed DLL.
 set_target_properties(FRSWorldLoader PROPERTIES

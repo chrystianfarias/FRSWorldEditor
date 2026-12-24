@@ -53,6 +53,20 @@ void RedirectCall(unsigned char* site, const void* to) {
     Patch(site + 1, &rel, 4);
 }
 
+bool CallGoesTo(uintptr_t site, uintptr_t target) {
+    const auto* call = (const unsigned char*)site;
+    return !::IsBadReadPtr(call, 5) && call[0] == 0xE8 && site + 5 + *(const int*)(call + 1) == target;
+}
+
+bool TakeCall(uintptr_t site, uintptr_t from, const void* to, const char* what) {
+    if (!CallGoesTo(site, from)) {
+        Log("%s: the call at 0x%06X is not the expected code; left as it is", what, (unsigned)site);
+        return false;
+    }
+    RedirectCall((unsigned char*)site, to);
+    return true;
+}
+
 unsigned char* NewCode(size_t size) {
     return (unsigned char*)::VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE,
                                           PAGE_EXECUTE_READWRITE);
@@ -253,6 +267,7 @@ void __cdecl Frame() {
         ReadLaunchPose();
     }
     PlacedShopsFrame();
+    GatesFrame();
     ExtensionsFrame();
     LimitsFrame();
     LaunchPoseFrame();
@@ -305,6 +320,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
                             : "player pose: 0x5A5540 is not the expected code; no launch pose");
     InstallPlacedShopHooks();
     InstallLimits();
+    InstallGates();
     StartTracks();
     InstallExtensions();
     Log(HookMainLoop() ? "frame: main loop hooked at 0x581475"

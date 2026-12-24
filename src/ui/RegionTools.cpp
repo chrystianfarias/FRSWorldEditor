@@ -88,6 +88,11 @@ void RegionTools::OnRegionLoaded() {
     if (isCustom_)
         Status(L"Region " + open_.name + (open_.empty ? L" (empty" : L" (a copy of " + open_.source) + L"): track " +
                std::to_wstring(open_.track) + L", \"" + Widen(open_.title) + L"\" in Quick Race > Free Run.");
+    // An area with maps in it: its files as this version makes them, for one
+    // made while the city's zones under a map could stop the game.
+    if (isCustom_ && open_.empty &&
+        ::GetFileAttributesW((Game() + L"\\models\\kn5maps-" + open_.name + L".txt").c_str()) != INVALID_FILE_ATTRIBUTES)
+        Sync();
     // FRS_IMPORT_SELFTEST=<SOURCE>, and only with FRS_GAME_FOLDER: brings the
     // whole source region into the open one at the suggested place, as World >
     // Import Region will, and opens the region again to show it.

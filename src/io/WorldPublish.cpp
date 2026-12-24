@@ -34,6 +34,8 @@ std::vector<Pattern>& Patterns() {
         // New regions (nfs/CustomRegions.h): the loader reads them for the
         // region's name and its track.
         { L"REGIONS\\*.FRSREGION", L"" },
+        // Travel gates (nfs/Gates.h): the loader reads them.
+        { L"GATES-*.TXT", L"" },
     };
     return patterns;
 }

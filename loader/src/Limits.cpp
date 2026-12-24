@@ -427,17 +427,6 @@ char __cdecl LoadChunks(unsigned char** memory, unsigned* size, int flags, void*
     return ((char(__cdecl*)(unsigned char**, unsigned*, int, void*))kLoadChunks)(memory, size, flags, entry);
 }
 
-// Points the call at `site` to `to` if it still goes to `from`.
-bool TakeCall(uintptr_t site, uintptr_t from, const void* to, const char* what) {
-    auto* call = (unsigned char*)site;
-    if (::IsBadReadPtr(call, 5) || call[0] != 0xE8 || site + 5 + *(const int*)(call + 1) != from) {
-        Log("limits: %s: the call at 0x%06X is not the expected code; left as it is", what, (unsigned)site);
-        return false;
-    }
-    RedirectCall(call, to);
-    return true;
-}
-
 void InstallLimits() {
     // 4. The streaming pool.
     {

@@ -7,6 +7,7 @@
 //   FileEdits.cpp    meshes, sections and whole files from <game>\models
 //   Main.cpp         the log, the settings, the game-thread frame, the
 //                    player's pose, the launch pose, DllMain
+//   Gates.cpp        travel gates between two places of the map
 //   Markers.cpp      shops placed in the editor: discovered, on the road, on the minimap
 //   Recorder.cpp     a memory recorder for reverse engineering (off by default)
 //
@@ -56,6 +57,10 @@ void Patch(unsigned char* at, const void* bytes, size_t size);     // into the g
 void PatchJump(unsigned char* at, size_t size, const void* to);    // jmp + nops
 void RedirectCall(unsigned char* site, const void* to);            // an E8's target
 unsigned char* NewCode(size_t size);
+// Whether the call at `site` goes to `target`, and that call pointed at `to`
+// (nothing changed, and a line in the log, when it does not go to `from`).
+bool CallGoesTo(uintptr_t site, uintptr_t target);
+bool TakeCall(uintptr_t site, uintptr_t from, const void* to, const char* what);
 
 // ---- the game's state
 
@@ -83,6 +88,8 @@ void RouteProbeFrame();
 // called on the game thread every frame.
 void InstallLimits();     // Limits.cpp: the engine's limits raised, from DllMain on v1.2
 void LimitsFrame();
+void InstallGates();      // Gates.cpp: travel gates, from DllMain on v1.2
+void GatesFrame();
 void StartTracks();       // Tracks.cpp: new track numbers (races, regions), from DllMain on v1.2
 void InstallExtensions();
 void ExtensionsFrame();

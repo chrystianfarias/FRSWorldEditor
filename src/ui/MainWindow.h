@@ -255,6 +255,7 @@ private:
     class ZoneTools* zoneTools_ = nullptr;   // one of extensions_
     class TrackTools* trackTools_ = nullptr; // one of extensions_
     class SpawnTools* spawnTools_ = nullptr; // one of extensions_
+    class GateTools* gateTools_ = nullptr;   // one of extensions_
     // The Explorer's Online tab: Sketchfab models (ui/OnlineLibrary.h).
     std::unique_ptr<OnlineLibrary> online_;
     void PlaceOnlineModel();

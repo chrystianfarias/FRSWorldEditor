@@ -10,6 +10,7 @@
 #include "ui/FogTools.h"
 #include "ui/RegionTools.h"
 #include "ui/SpawnTools.h"
+#include "ui/GateTools.h"
 #include "ui/MinimapTools.h"
 #include "ui/ImportTools.h"
 #include "io/SectionSplice.h"
@@ -62,7 +63,7 @@ const wchar_t* kWindowTitle = L"FRS World Editor - Need for Speed Underground 2"
 const wchar_t* kSettingsKey = L"Software\\FRSWorldEditor";
 const wchar_t* kSupportUrl = L"https://buymeacoffee.com/chrystianfarias";
 // Bumped when the setup has something new to install; an older value runs it again.
-constexpr DWORD kSetupVersion = 3;   // 2: loader applies edits only to their own region; 3: the section table
+constexpr DWORD kSetupVersion = 4;   // 2: loader applies edits only to their own region; 3: the section table; 4: section ends, travel gates
 // Asks for the setup once the window is up, on the first run.
 constexpr UINT kRunSetupMessage = WM_APP + 1;
 // FRSFastTest reads its switch when the game starts; this long after the
@@ -907,6 +908,22 @@ void MainWindow::OnCreate() {
         auto spawn = std::make_unique<SpawnTools>(std::move(host));
         spawnTools_ = spawn.get();
         extensions_.push_back(std::move(spawn));
+    }
+    // Travel gates (ui/GateTools.h): World > Travel Gates.
+    {
+        GateToolsHost host;
+        host.window = window_;
+        host.menu = menu_;
+        host.viewport = &viewport_;
+        host.world = [this] { return world_.get(); };
+        host.gameFolder = [this] { return gameFolder_; };
+        host.status = [this](const std::wstring& text) { SetStatusText(2, text); };
+        host.menuChecks = [this] { UpdateMenuChecks(); };
+        host.groundAt = [this](int x, int y, Vec3& point) { return world_ && GroundAtPixel(x, y, point); };
+        host.activateTool = [this] { return ActivateViewportTool(gateTools_); };
+        auto gates = std::make_unique<GateTools>(std::move(host));
+        gateTools_ = gates.get();
+        extensions_.push_back(std::move(gates));
     }
 #ifndef FRS_NO_REGIONS
     // The minimap of a region the editor made (ui/MinimapTools.h): World menu.

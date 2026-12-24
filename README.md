@@ -120,6 +120,9 @@ is not in the release package yet. World support was contributed by
   and collision, and can be taken out again. Not yet tried in the game.
 - **Start point.** Start > Put the Start Point Down (Ctrl+Shift+F) sets where
   Launch Game and Fast Test begin, facing the way you choose.
+- **Travel gates.** World > Travel Gates (Ctrl+Shift+O) links two places: drive
+  in at one and come out of the other at the same speed. Not yet tried in the
+  game.
 - **Visibility zones.** See the zones the game streams the city by, edit
   their outlines and section lists in place, and load new pieces into the
   zones around them.
@@ -169,6 +172,7 @@ another executable the plugins leave the game alone.
 | Ctrl+Z | Undo (collision, and objects placed, moved or deleted) |
 | Ctrl+A / Ctrl+X / Ctrl+D | Select every object, cut, duplicate in place |
 | Ctrl+Shift+F | Put the start point down |
+| Ctrl+Shift+O | Travel gates |
 | Ctrl+N | Place an object |
 | Ctrl+E / Ctrl+I | Export selection / import edited OBJ |
 | Ctrl+Shift+E | Edit the selection in Blender |
